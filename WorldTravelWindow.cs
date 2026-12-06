@@ -40,12 +40,15 @@ internal sealed unsafe class WorldTravelWindow
     /// <summary>原生列表组件的候选节点 ID：20 为当前布局的服务器列表，7 为带大区下拉的历史布局。</summary>
     private static readonly uint[] ListNodeCandidates = [20u, 7u];
 
-    private static readonly Vector4 RowFill = new(0.20f, 0.20f, 0.24f, 1f);
-    private static readonly Vector4 RowFillHover = new(0.30f, 0.30f, 0.38f, 1f);
-    private static readonly Vector4 RowBorder = new(0.42f, 0.42f, 0.50f, 1f);
-    private static readonly Vector4 RowText = new(0.92f, 0.92f, 0.96f, 1f);
-    private static readonly Vector4 RowTextDim = new(0.55f, 0.55f, 0.62f, 1f);
-    private static readonly Vector4 HeaderText = new(0.72f, 0.72f, 0.80f, 1f);
+    // 取自原界面的近似配色：列表底是偏蓝的深灰，行分隔线很淡，悬停是整行提亮一档。
+    private static readonly Vector4 PanelFill = new(0.075f, 0.082f, 0.114f, 0.96f);
+    private static readonly Vector4 RowFill = new(0f, 0f, 0f, 0f);
+    private static readonly Vector4 RowFillHover = new(0.32f, 0.31f, 0.40f, 0.55f);
+    private static readonly Vector4 RowFillCurrent = new(0.18f, 0.20f, 0.28f, 0.55f);
+    private static readonly Vector4 RowBorder = new(0.38f, 0.39f, 0.46f, 0.45f);
+    private static readonly Vector4 RowText = new(0.905f, 0.898f, 0.878f, 1f);
+    private static readonly Vector4 RowTextDim = new(0.55f, 0.55f, 0.60f, 1f);
+    private static readonly Vector4 HeaderText = new(0.86f, 0.74f, 0.50f, 1f);
 
     private readonly Configuration config;
     private readonly IFontHandle gameFont;
@@ -447,6 +450,11 @@ internal sealed unsafe class WorldTravelWindow
         }
 
         ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
+
+        // 原生列表被隐藏后这块是空的：先铺一层同色底板，再画行，视觉上才像一个列表容器。
+        ImGui.GetWindowDrawList().AddRectFilled(listMin, listMax,
+            ImGui.ColorConvertFloat4ToU32(PanelFill));
+
         if (ImGui.BeginChild("##scroll", new Vector2(0, 0))) DrawRowList();
         ImGui.EndChild();
         ImGui.PopStyleColor();
@@ -500,15 +508,21 @@ internal sealed unsafe class WorldTravelWindow
         ImGui.PopID();
 
         var min = origin;
-        var max = new Vector2(origin.X + width, origin.Y + rowH - 2 * unit);
+        var max = new Vector2(origin.X + width, origin.Y + rowH);
         var draw = ImGui.GetWindowDrawList();
 
-        draw.AddRectFilled(min, max, ImGui.ColorConvertFloat4ToU32(hovered && !isCurrent ? RowFillHover : RowFill));
-        draw.AddRect(min, max, ImGui.ColorConvertFloat4ToU32(RowBorder));
+        // 原生行没有独立边框，只有悬停/选中时整行提亮 + 每行底部一条极淡的分隔线。
+        if (isCurrent) draw.AddRectFilled(min, max, ImGui.ColorConvertFloat4ToU32(RowFillCurrent));
+        else if (hovered) draw.AddRectFilled(min, max, ImGui.ColorConvertFloat4ToU32(RowFillHover));
+        else if (RowFill.W > 0f) draw.AddRectFilled(min, max, ImGui.ColorConvertFloat4ToU32(RowFill));
+
+        draw.AddLine(new Vector2(min.X + 4 * unit, max.Y - 1 * unit),
+            new Vector2(max.X - 4 * unit, max.Y - 1 * unit),
+            ImGui.ColorConvertFloat4ToU32(RowBorder), 1f);
 
         var name = WorldData.GetName(worldId);
         var textSize = ImGui.CalcTextSize(name);
-        draw.AddText(new Vector2(min.X + (width - textSize.X) * 0.5f, min.Y + (max.Y - min.Y - textSize.Y) * 0.5f),
+        draw.AddText(new Vector2(min.X + (width - textSize.X) * 0.5f, min.Y + (rowH - textSize.Y) * 0.5f),
             ImGui.ColorConvertFloat4ToU32(isCurrent ? RowTextDim : RowText), name);
 
         if (clicked && !isCurrent)
