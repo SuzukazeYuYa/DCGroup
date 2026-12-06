@@ -33,6 +33,15 @@ public sealed class Plugin : IDalamudPlugin
             Config.Save();
         }
 
+        // v2 → v3：「返回」按钮的校准值定为 66 / -20（已实测对准），旧配置里是 0 / 0，一并迁移。
+        if (Config.Version < 3)
+        {
+            Config.ReturnOffsetX = 66f;
+            Config.ReturnOffsetY = -20f;
+            Config.Version = 3;
+            Config.Save();
+        }
+
         window = new WorldTravelWindow(Config, pluginInterface.UiBuilder.FontAtlas);
         settings = new SettingsUi(Config);
 
