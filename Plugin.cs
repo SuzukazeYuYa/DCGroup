@@ -70,8 +70,21 @@ public sealed class Plugin : IDalamudPlugin
                 Services.Chat.Print($"[DCGroup] UiScale = {(Config.UiScale <= 0f ? "自动" : Config.UiScale.ToString("0.###"))}");
                 break;
 
+            // 实验分支：停用「隐藏 + 自绘」，改写原生数组看列表会不会自己变短。
+            case "native":
+                Config.NativeFilterTest = args.Length < 2 || args[1] != "off";
+                Config.Save();
+                Services.Chat.Print(Config.NativeFilterTest
+                    ? "[DCGroup] 已停用自绘，改走原生数组筛选（重开窗口生效）"
+                    : "[DCGroup] 已恢复「隐藏 + 自绘」模式（重开窗口生效）");
+                break;
+
+            case "filter":
+                Services.Chat.Print($"[DCGroup] {window.ApplyNativeFilter()}");
+                break;
+
             default:
-                Services.Chat.Print("[DCGroup] /dcgroup dump | /dcgroup scale <值>");
+                Services.Chat.Print("[DCGroup] /dcgroup dump | /dcgroup scale <值> | /dcgroup native [off] | /dcgroup filter");
                 break;
         }
     }

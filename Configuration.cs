@@ -27,6 +27,12 @@ public sealed class Configuration : IPluginConfiguration
     public float ComboOffsetY { get; set; }
 
     /// <summary>
+    /// 实验开关：为 true 时停用「隐藏 + 自绘」，改成直接改写原生 <c>WorldTranslate</c> 数组，
+    /// 让原生列表自己只显示该分组的服务器（验证数组到底是数据源还是渲染缓存）。
+    /// </summary>
+    public bool NativeFilterTest { get; set; }
+
+    /// <summary>
     /// 原生 UI 坐标 → ImGui 坐标的换算系数。0 表示自动使用卫月 GlobalScale；
     /// 若不同 UI 缩放下有偏移，可用 <c>/dcgroup scale 1.4</c> 这类命令写死实测值。
     /// </summary>

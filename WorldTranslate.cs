@@ -47,15 +47,7 @@ internal static unsafe class WorldTranslate
     internal static bool TryGetSelectIndex(string[] entries, string worldName, int listLength, out int selectIndex)
     {
         selectIndex = 0;
-
-        var last = -1;
-        for (var i = 0; i < entries.Length; i++)
-            if (entries[i].Length > 0) last = i;
-
-        if (last < 0) return false;
-
-        var start = last + 1 - Math.Max(listLength, 1);
-        if (start < 0) start = 0;
+        if (!TryGetWorldRange(entries, listLength, out var start, out var last)) return false;
 
         for (var i = start; i <= last; i++)
         {
@@ -95,5 +87,39 @@ internal static unsafe class WorldTranslate
 
         yesNo->FireCallbackInt(1);
         Services.Log.Information("[DCGroup] 已取消上一次的确认框");
+    }
+
+    /// <summary>
+    /// 实验用：把服务器列表段改写成指定名字，其余槽位清空，用于验证原生列表是否以该数组为数据源。
+    /// </summary>
+    /// <returns>实际写入的槽位数；-1 表示取不到数组。</returns>
+    internal static int ApplyWorldFilter(int startIndex, IReadOnlyList<string> worldNames, int lastIndex)
+    {
+        var array = GetArray();
+        if (array == null) return -1;
+
+        for (var i = startIndex; i <= lastIndex; i++)
+        {
+            var offset = i - startIndex;
+            var value = offset < worldNames.Count ? worldNames[offset] : string.Empty;
+            array->SetValueAndUpdate(i, value, false, false);
+        }
+
+        return lastIndex - startIndex + 1;
+    }
+
+    /// <summary>服务器列表段在数组里的 [起点, 最后一个非空下标]，取不到返回 false。</summary>
+    internal static bool TryGetWorldRange(string[] entries, int listLength, out int start, out int last)
+    {
+        start = 0;
+        last = -1;
+
+        for (var i = 0; i < entries.Length; i++)
+            if (entries[i].Length > 0) last = i;
+
+        if (last < 0) return false;
+
+        start = Math.Max(last + 1 - Math.Max(listLength, 1), 0);
+        return true;
     }
 }
