@@ -582,23 +582,38 @@ internal sealed unsafe class WorldTravelWindow
     /// </remarks>
     private void ApplyDisabledFilter(AtkUnitBase* unit)
     {
+        if (!config.FilterNativeList) return;
+
         var node = FindNodeById(unit, 20);
         var component = node == null ? null : ((AtkComponentNode*)node)->Component;
         if (component == null || component->GetComponentType() != ComponentType.TreeList) return;
+        if (!node->IsVisible()) return;
+
+        var list = unit->GetComponentListById(20);
+        if (list == null || list->ListLength <= 0) return;
 
         var tree = (AtkComponentTreeList*)component;
+
+        // 列表正在重建时任何写入都可能落到还没创建的渲染器上 → 直接跳过，下一帧再来。
+        if (tree->IsUpdatePending || list->IsUpdatePending) return;
+
         var entries = WorldTranslate.ReadAll();
         if (!WorldTranslate.TryGetWorldRange(entries, 28, out var start, out var last)) return;
 
         var group = WorldData.FindGroup(config.SelectedDataCenter);
-        var rows = last - start + 1;
+        var rows = Math.Min(last - start + 1, list->ListLength);
         if (rows <= 0) return;
 
-        var signature = $"{(group == null ? 0 : group.DataCenterId)}|{rows}";
+        // 虚拟化列表只为可见行建渲染器，超出这个范围的行碰一下就崩，所以只处理可见窗口内的行。
+        var first = Math.Max(list->FirstVisibleItemIndex, 0);
+        var visible = Math.Max((int)list->NumVisibleRows, 1);
+        var lastVisible = Math.Min(first + visible, rows);
+
+        var signature = $"{(group == null ? 0 : group.DataCenterId)}|{rows}|{first}";
         var force = signature != appliedSignature;
         appliedSignature = signature;
 
-        for (var i = 0; i < rows; i++)
+        for (var i = first; i < lastVisible; i++)
         {
             var name = entries[start + i];
             var worldId = name.Length > 0 && WorldData.TryGetId(name, out var id) ? id : 0;

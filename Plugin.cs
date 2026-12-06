@@ -81,6 +81,13 @@ public sealed class Plugin : IDalamudPlugin
                 Services.Chat.Print($"[DCGroup] {window.ToggleLegacy()}");
                 break;
 
+            case "filter" when args.Length > 1 && (args[1] is "on" or "off"):
+                Config.FilterNativeList = args[1] == "on";
+                Config.Save();
+                window.Reload();
+                Services.Chat.Print($"[DCGroup] 原生列表置灰 = {(Config.FilterNativeList ? "开" : "关（不碰列表内存）")}");
+                break;
+
             default:
                 Services.Chat.Print("[DCGroup] /dcgroup dump | scale <值> | list native|overlay | legacy");
                 break;

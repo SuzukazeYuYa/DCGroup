@@ -38,6 +38,12 @@ public sealed class Configuration : IPluginConfiguration
     /// </summary>
     public bool NativeList { get; set; } = true;
 
+    /// <summary>
+    /// true = 在原生列表上把非本组行置灰（<c>SetItemDisabledState</c>）。
+    /// 若某个客户端上该调用会崩，可用 <c>/dcgroup filter off</c> 关掉，列表完全不被触碰。
+    /// </summary>
+    public bool FilterNativeList { get; set; } = true;
+
     [JsonIgnore] private IDalamudPluginInterface PluginInterface { get; set; } = null!;
 
     public void Initialize(IDalamudPluginInterface pluginInterface) => PluginInterface = pluginInterface;
