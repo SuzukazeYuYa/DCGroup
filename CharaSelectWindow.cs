@@ -35,9 +35,6 @@ internal sealed unsafe class CharaSelectWindow
     private const float RowHeight = 36f;
     private const int MaxSaneEntries = 128;
 
-    /// <summary>悬停切换的停留帧数（约 0.13 秒 @60fps），避免鼠标扫过时连环切换。</summary>
-    private const int HoverDwellFrames = 8;
-
     private const ImGuiWindowFlags PanelFlags =
         ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoMove |
         ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoNav |
@@ -70,7 +67,6 @@ internal sealed unsafe class CharaSelectWindow
     private readonly List<WorldRow> filtered = [];
 
     private nint owningAddon;
-    private AtkResNode* hiddenNode;
     private Vector2 rectMin;
     private Vector2 rectSize;
     private Vector2 contentMin;
@@ -84,14 +80,10 @@ internal sealed unsafe class CharaSelectWindow
     private Vector2 selectorSize;
 
     private uint pendingWorldId;
-    private uint pendingNativeIndex;
-    private bool pendingClose;
-    private int pendingAttempt;
     private int pendingFrames;
 
-    /// <summary>悬停切换：记录当前停住的行，停够若干帧才发回调，避免鼠标扫过时连环触发。</summary>
-    private uint hoverWorldId;
-    private int hoverFrames;
+    /// <summary>上一帧鼠标停在哪个可见行；-1 表示不在任何行上。</summary>
+    private int hoveredRowIndex = -1;
 
     internal CharaSelectWindow(Configuration config) => this.config = config;
 
@@ -113,11 +105,11 @@ internal sealed unsafe class CharaSelectWindow
             case AddonEvent.PreHide:
             case AddonEvent.PreFinalize:
                 // 只丢缓存，不碰节点：窗口关掉后节点状态由游戏自己处理，下次打开是新的节点树。
-                hiddenNode = null;
                 owningAddon = 0;
                 allWorlds.Clear();
                 filtered.Clear();
                 pendingWorldId = 0;
+                hoveredRowIndex = -1;
                 menuOpen = false;
                 scroll = 0f;
                 break;
@@ -131,30 +123,18 @@ internal sealed unsafe class CharaSelectWindow
         menuOpen = false;
         scroll = 0f;
         pendingWorldId = 0;
+        hoveredRowIndex = -1;
         allWorlds.Clear();
         filtered.Clear();
     }
 
     /// <summary>
-    /// 把原生列表节点恢复显示。只在插件卸载、或关闭总开关时调用，
-    /// 并且用「当场取到的 addon 指针」重新找节点，绝不复用缓存的旧指针。
+    /// 只清状态。这一版**完全不改原生节点的可见性**：
+    /// 实测同一窗口里隐藏根节点、隐藏列表节点都会让 addon 自己的事件派发踩空指针，
+    /// 所以改成纯覆盖式（自绘面板盖住原生窗口，靠 ImGui 的鼠标独占拦掉原生点击）。
     /// </summary>
     internal void Restore()
     {
-        hiddenNode = null;
-
-        try
-        {
-            var unit = (AtkUnitBase*)(nint)Services.GameGui.GetAddonByName(AddonName);
-            if (unit == null || !unit->IsVisible || unit->RootNode == null) return;
-
-            var list = FindListNode(unit);
-            if (list != null) list->ToggleVisibility(true);
-        }
-        catch (Exception ex)
-        {
-            Services.Log.Error(ex, "[DCGroup] 恢复原生服务器列表失败");
-        }
     }
 
     internal void Draw()
@@ -164,32 +144,26 @@ internal sealed unsafe class CharaSelectWindow
 
         if (!config.EnableCharaSelect)
         {
-            // 关掉开关时把原生窗口放出来（窗口没开着就什么都不做）。
-            if (alive) Restore();
             return;
         }
 
         if (!alive)
         {
-            hiddenNode = null;
             return;
         }
 
         if (owningAddon != (nint)unit)
         {
             // 窗口重建：旧指针可能已释放，只丢弃不触碰。
-            hiddenNode = null;
             ResetState();
             owningAddon = (nint)unit;
         }
 
-        // 先量几何再隐藏：节点隐藏后几何仍然可读，但第一帧拿到的是最准的。
         if (rectSize.X < 8f) Measure(unit);
         if (rectSize.X < 8f || rectSize.Y < 8f) return;
 
         if (!ReadWorlds(unit)) return;
 
-        HideNativeList(unit);
         UpdatePending(unit);
 
         if (ImGui.IsKeyPressed(ImGuiKey.Escape))
@@ -262,36 +236,17 @@ internal sealed unsafe class CharaSelectWindow
     }
 
     /// <summary>
-    /// 把原生列表节点藏起来。
-    /// 注意：**不要隐藏整窗根节点**——实测那样会让 addon 自己的事件派发踩空指针
-    /// （<c>AddonVirtualTable.OnAddonReceiveEvent → 原生 ReceiveEvent</c>，0xC0000005，RAX=0）。
-    /// 只隐藏列表组件节点，和游戏内跨界传送窗口的做法一致，且原生窗口结构保持完整。
+    /// 取服务器列表组件（节点 5 为主，取不到就在同类型组件里找有内容的那一个）。
+    /// 只读指针，不改可见性。
     /// </summary>
-    private void HideNativeList(AtkUnitBase* unit)
-    {
-        if (hiddenNode != null) return;
-
-        var node = FindListNode(unit);
-        if (node == null) return;
-
-        hiddenNode = node;
-        node->ToggleVisibility(false);
-        Services.Log.Information($"[DCGroup] 角色选择：已隐藏原生列表节点 {node->NodeId}");
-    }
-
-    /// <summary>找列表组件对应的节点（节点 5 为主，取不到就在同类型组件里找）。</summary>
-    private static AtkResNode* FindListNode(AtkUnitBase* unit)
+    private static AtkComponentList* FindListComponent(AtkUnitBase* unit)
     {
         foreach (var nodeId in ListNodeCandidates)
         {
-            var node = FindNode(unit, nodeId);
-            if (node == null) continue;
-
             var list = unit->GetComponentListById(nodeId);
-            if (list != null && list->ListLength > 0) return node;
+            if (list != null && list->ListLength > 0) return list;
         }
 
-        // 兜底：扫第一个「有内容」的 List 组件节点。
         var uld = &unit->UldManager;
         for (var i = 0; i < uld->NodeListCount; i++)
         {
@@ -302,19 +257,7 @@ internal sealed unsafe class CharaSelectWindow
             if (component == null || component->GetComponentType() != ComponentType.List) continue;
 
             var list = (AtkComponentList*)component;
-            if (list->ListLength > 0) return node;
-        }
-
-        return null;
-    }
-
-    private static AtkResNode* FindNode(AtkUnitBase* unit, uint nodeId)
-    {
-        var uld = &unit->UldManager;
-        for (var i = 0; i < uld->NodeListCount; i++)
-        {
-            var node = uld->NodeList[i];
-            if (node != null && node->NodeId == nodeId) return node;
+            if (list->ListLength > 0) return list;
         }
 
         return null;
@@ -350,7 +293,6 @@ internal sealed unsafe class CharaSelectWindow
         DrawRows(draw, rowsTop, rowsBottom, unit, unitScale);
 
         DrawMenu(unitScale);
-        UpdatePending(unit);
 
         ImGui.End();
         ImGui.PopStyleVar(2);
@@ -499,7 +441,9 @@ internal sealed unsafe class CharaSelectWindow
         }
 
         // 原版行为：悬停即可切换（不管该服有没有角色），角色数为 0 的行点击无效。
-        UpdateHoverSwitch(hoverIndex, currentWorld, unit);
+        // 这里直接派发列表组件自己的条目事件，等价于鼠标真的在那一行上划过 / 点下。
+        var list = FindListComponent(unit);
+        UpdateHoverSwitch(list, hoverIndex, currentWorld);
 
         if (hoverIndex < 0 || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || menuOpen) return;
 
@@ -510,38 +454,28 @@ internal sealed unsafe class CharaSelectWindow
             return;
         }
 
-        ClickWorld(unit, target);
+        ClickWorld(list, target);
     }
 
     /// <summary>
-    /// 悬停切换：鼠标在同一行停住 <see cref="HoverDwellFrames"/> 帧就向原生窗口发一次选择，
-    /// 相当于原版的「鼠标划过就预览该服」；已经在目标服上、或上一次操作还没结算时不动手。
+    /// 悬停切换：鼠标进入某个可见行时派发 <c>ListItemRollOver</c>，离开时派发 <c>ListItemRollOut</c>，
+    /// 这就是原版列表自己的悬停行为（不需要 addon 的 callback）。
+    /// 角色数为 0 的行不参与。
     /// </summary>
-    private void UpdateHoverSwitch(int hoverIndex, uint currentWorld, AtkUnitBase* unit)
+    private void UpdateHoverSwitch(AtkComponentList* list, int hoverIndex, uint currentWorld)
     {
-        if (hoverIndex < 0 || hoverIndex >= filtered.Count)
-        {
-            hoverWorldId = 0;
-            hoverFrames = 0;
-            return;
-        }
+        if (hoverIndex == hoveredRowIndex) return;
+
+        if (hoveredRowIndex >= 0 && hoveredRowIndex < filtered.Count)
+            DispatchRowEvent(list, filtered[hoveredRowIndex], AtkEventType.ListItemRollOut);
+
+        hoveredRowIndex = hoverIndex;
+        if (hoverIndex < 0 || hoverIndex >= filtered.Count) return;
 
         var row = filtered[hoverIndex];
-        if (row.WorldId != hoverWorldId)
-        {
-            hoverWorldId = row.WorldId;
-            hoverFrames = 0;
-            return;
-        }
+        if (row.CharacterCount == 0 || row.WorldId == currentWorld) return;
 
-        hoverFrames++;
-        if (hoverFrames != HoverDwellFrames) return;
-
-        // 0 角色的行悬停也不切换：鼠标停在这种行上等于没停。
-        if (row.CharacterCount == 0) return;
-        if (row.WorldId == currentWorld || pendingWorldId != 0 || menuOpen) return;
-
-        RequestSelect(unit, row, closeOnApply: false);
+        if (DispatchRowEvent(list, row, AtkEventType.ListItemRollOver)) ScheduleVerify(row);
     }
 
     /// <summary>角色数：右侧一个小人图标 + 数字，与原生的信息位对应。</summary>
@@ -642,75 +576,42 @@ internal sealed unsafe class CharaSelectWindow
         dataCenterId == 0 ? "全部" : WorldData.FindGroup(dataCenterId)?.Name ?? "全部";
 
     /// <summary>
-    /// 点击服务器：先按最可能的回调形态发一次，再用 <c>AgentLobby.WorldId</c> 回读校验，
-    /// 不是目标就换形态重试。点击会同时关闭原生窗口（等同原版的确认动作）。
+    /// 点击服务器：向原生列表组件派发 <c>ListItemClick</c>，等价于玩家真的点了那一行，
+    /// 由游戏自己去切换世界、关闭窗口。**不再向 addon 发任何自定义 callback**（那套形态会崩）。
     /// </summary>
-    private void ClickWorld(AtkUnitBase* unit, WorldRow row) => RequestSelect(unit, row, closeOnApply: true);
+    private void ClickWorld(AtkComponentList* list, WorldRow row)
+    {
+        if (!DispatchRowEvent(list, row, AtkEventType.ListItemClick)) return;
+
+        Services.Log.Information($"[DCGroup] 角色选择：点击 worldId={row.WorldId} " +
+                                 $"下标={row.NativeIndex} 名称={row.Name}");
+        ScheduleVerify(row);
+    }
 
     /// <summary>
-    /// 请求把目标服设为当前选择。
-    /// <paramref name="closeOnApply"/> 为 true 时用「会关窗」的回调形态（点击），
-    /// 为 false 时用「只切预览、不关窗」的形态（悬停），成功后窗口保持打开。
+    /// 向列表组件的某一行派发条目事件。派发前先确认下标在组件自己的条目范围内且该行可见，
+    /// 越界或不可见的行直接放弃（宁可什么都不做，也不要让组件拿着野下标去取渲染器）。
     /// </summary>
-    private void RequestSelect(AtkUnitBase* unit, WorldRow row, bool closeOnApply)
+    private bool DispatchRowEvent(AtkComponentList* list, WorldRow row, AtkEventType type)
+    {
+        if (list == null) return false;
+
+        var index = (int)row.NativeIndex;
+        if (index < 0 || index >= list->ListLength) return false;
+        if (!list->IsItemVisible(index, true)) return false;
+
+        list->DispatchItemEvent(index, type);
+        return true;
+    }
+
+    /// <summary>记下这次请求的目标，交给 <see cref="UpdatePending"/> 每帧回读校验。</summary>
+    private void ScheduleVerify(WorldRow row)
     {
         pendingWorldId = row.WorldId;
-        pendingNativeIndex = row.NativeIndex;
-        pendingClose = closeOnApply;
-        pendingAttempt = 0;
         pendingFrames = 0;
-        menuOpen = false;
-
-        // 悬停切换时清掉悬停计数，避免停在同一行反复触发。
-        hoverFrames = 0;
-        FireAttempt(unit);
     }
 
-    private void FireAttempt(AtkUnitBase* unit)
-    {
-        var index = (int)pendingNativeIndex;
-        Services.Log.Information($"[DCGroup] 角色选择：请求 worldId={pendingWorldId} 下标={index} " +
-                                 $"形态={pendingAttempt} 关窗={pendingClose}");
-
-        switch (pendingAttempt)
-        {
-            case 0:
-                if (pendingClose)
-                {
-                    unit->FireCallbackInt(index);
-                    break;
-                }
-
-                // 悬停模式优先用「不关窗」的单值回调。
-                FireOneValue(unit, index, close: false);
-                break;
-
-            case 1:
-                FireOneValue(unit, index, close: pendingClose);
-                break;
-
-            default:
-            {
-                var values = stackalloc AtkValue[2];
-                values[0].Type = AtkValueType.Int;
-                values[0].Int = 0;
-                values[1].Type = AtkValueType.Int;
-                values[1].Int = index;
-                unit->FireCallback(2, values, pendingClose);
-                break;
-            }
-        }
-    }
-
-    private static void FireOneValue(AtkUnitBase* unit, int index, bool close)
-    {
-        var values = stackalloc AtkValue[1];
-        values[0].Type = AtkValueType.Int;
-        values[0].Int = index;
-        unit->FireCallback(1, values, close);
-    }
-
-    /// <summary>校验上一次请求是否生效：<c>AgentLobby.WorldId</c> 变成目标世界即成功。</summary>
+    /// <summary>校验上一次请求是否生效：<c>AgentLobby.WorldId</c> 变成目标世界即成功；只报告，不重试。</summary>
     private void UpdatePending(AtkUnitBase* unit)
     {
         if (pendingWorldId == 0) return;
@@ -721,27 +622,18 @@ internal sealed unsafe class CharaSelectWindow
 
         if (current == pendingWorldId)
         {
-            Services.Log.Information($"[DCGroup] 角色选择：已切换 worldId={pendingWorldId}" +
-                                     $"（形态 {pendingAttempt}，关窗={pendingClose}）");
+            Services.Log.Information($"[DCGroup] 角色选择：已切换 worldId={pendingWorldId}");
             pendingWorldId = 0;
             return;
         }
 
-        // 给游戏 30 帧反应时间，仍没生效再换下一种回调形态。
-        if (pendingFrames < 30) return;
+        // 给游戏约 2 秒反应时间；仍未变化只记一条警告，不做其它补救动作。
+        if (pendingFrames < 120) return;
 
-        pendingAttempt++;
-        if (pendingAttempt > 2)
-        {
-            Services.Log.Warning($"[DCGroup] 角色选择：三种回调都没能切到 worldId={pendingWorldId}（当前 {current}）");
-            pendingWorldId = 0;
-            return;
-        }
-
-        pendingFrames = 0;
-        FireAttempt(unit);
+        Services.Log.Warning($"[DCGroup] 角色选择：派发条目事件后仍未切到 worldId={pendingWorldId}（当前 {current}）");
+        pendingWorldId = 0;
     }
 
-    /// <summary>关闭原生窗口（我们的关闭按钮 / ESC 都走这里）；关窗后 PreHide 会把根节点恢复。</summary>
+    /// <summary>关闭原生窗口（我们的关闭按钮 / ESC 都走这里）。</summary>
     private static void CloseAddon(AtkUnitBase* unit) => unit->Close(true);
 }

@@ -250,7 +250,7 @@ internal static unsafe class CharaSelectProbe
     private static void DumpEntries(string name, AtkUnitBase* unit, StringBuilder log)
     {
         log.AppendLine("-- WorldEntries --");
-        if (!name.Equals(AddonName, StringComparison.OrdinalIgnoreCase))
+        if (!name.TrimStart('_').Equals(AddonName, StringComparison.OrdinalIgnoreCase))
         {
             log.AppendLine("  (非目标窗口，跳过)");
             return;
