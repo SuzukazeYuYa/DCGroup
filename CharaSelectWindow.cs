@@ -35,6 +35,9 @@ internal sealed unsafe class CharaSelectWindow
     private const float RowHeight = 36f;
     private const int MaxSaneEntries = 128;
 
+    /// <summary>悬停切换的停留帧数（约 0.13 秒 @60fps），避免鼠标扫过时连环切换。</summary>
+    private const int HoverDwellFrames = 8;
+
     private const ImGuiWindowFlags PanelFlags =
         ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoMove |
         ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoNav |
@@ -82,8 +85,13 @@ internal sealed unsafe class CharaSelectWindow
 
     private uint pendingWorldId;
     private uint pendingNativeIndex;
+    private bool pendingClose;
     private int pendingAttempt;
     private int pendingFrames;
+
+    /// <summary>悬停切换：记录当前停住的行，停够若干帧才发回调，避免鼠标扫过时连环触发。</summary>
+    private uint hoverWorldId;
+    private int hoverFrames;
 
     internal CharaSelectWindow(Configuration config) => this.config = config;
 
@@ -460,7 +468,9 @@ internal sealed unsafe class CharaSelectWindow
             if (inRows && hoverIndex == start + i)
                 draw.AddRectFilled(rowMin, rowMax, ImGui.ColorConvertFloat4ToU32(RowHover));
 
-            var textColor = row.WorldId == currentWorld ? RowTextCurrent : RowText;
+            var textColor = row.WorldId == currentWorld ? RowTextCurrent
+                : row.CharacterCount == 0 ? RowTextDim
+                : RowText;
             var textSize = ImGui.CalcTextSize(row.Name);
             draw.AddText(new Vector2(rowMin.X + 10f * unitScale, rowMin.Y + (rowH - textSize.Y) * 0.5f),
                 ImGui.ColorConvertFloat4ToU32(textColor), row.Name);
@@ -486,10 +496,47 @@ internal sealed unsafe class CharaSelectWindow
                 ImGui.ColorConvertFloat4ToU32(ScrollThumb));
         }
 
+        // 原版行为：悬停即可切换（不管该服有没有角色），角色数为 0 的行点击无效。
+        UpdateHoverSwitch(hoverIndex, currentWorld, unit);
+
         if (hoverIndex < 0 || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || menuOpen) return;
 
-        // 点中某行：发给原生窗口，由游戏自己完成选择。
-        ClickWorld(unit, filtered[hoverIndex]);
+        var target = filtered[hoverIndex];
+        if (target.CharacterCount == 0)
+        {
+            Services.Log.Debug($"[DCGroup] 角色选择：{target.Name} 没有角色，点击忽略（与原版一致）");
+            return;
+        }
+
+        ClickWorld(unit, target);
+    }
+
+    /// <summary>
+    /// 悬停切换：鼠标在同一行停住 <see cref="HoverDwellFrames"/> 帧就向原生窗口发一次选择，
+    /// 相当于原版的「鼠标划过就预览该服」；已经在目标服上、或上一次操作还没结算时不动手。
+    /// </summary>
+    private void UpdateHoverSwitch(int hoverIndex, uint currentWorld, AtkUnitBase* unit)
+    {
+        if (hoverIndex < 0 || hoverIndex >= filtered.Count)
+        {
+            hoverWorldId = 0;
+            hoverFrames = 0;
+            return;
+        }
+
+        var row = filtered[hoverIndex];
+        if (row.WorldId != hoverWorldId)
+        {
+            hoverWorldId = row.WorldId;
+            hoverFrames = 0;
+            return;
+        }
+
+        hoverFrames++;
+        if (hoverFrames != HoverDwellFrames) return;
+        if (row.WorldId == currentWorld || pendingWorldId != 0 || menuOpen) return;
+
+        RequestSelect(unit, row, closeOnApply: false);
     }
 
     /// <summary>角色数：右侧一个小人图标 + 数字，与原生的信息位对应。</summary>
@@ -590,38 +637,52 @@ internal sealed unsafe class CharaSelectWindow
         dataCenterId == 0 ? "全部" : WorldData.FindGroup(dataCenterId)?.Name ?? "全部";
 
     /// <summary>
-    /// 点击服务器：先按最可能的回调形态发一次（单个下标值），
-    /// 再用 <c>AgentLobby.WorldId</c> 回读校验，不是目标就换形态重试。
+    /// 点击服务器：先按最可能的回调形态发一次，再用 <c>AgentLobby.WorldId</c> 回读校验，
+    /// 不是目标就换形态重试。点击会同时关闭原生窗口（等同原版的确认动作）。
     /// </summary>
-    private void ClickWorld(AtkUnitBase* unit, WorldRow row)
+    private void ClickWorld(AtkUnitBase* unit, WorldRow row) => RequestSelect(unit, row, closeOnApply: true);
+
+    /// <summary>
+    /// 请求把目标服设为当前选择。
+    /// <paramref name="closeOnApply"/> 为 true 时用「会关窗」的回调形态（点击），
+    /// 为 false 时用「只切预览、不关窗」的形态（悬停），成功后窗口保持打开。
+    /// </summary>
+    private void RequestSelect(AtkUnitBase* unit, WorldRow row, bool closeOnApply)
     {
         pendingWorldId = row.WorldId;
         pendingNativeIndex = row.NativeIndex;
+        pendingClose = closeOnApply;
         pendingAttempt = 0;
         pendingFrames = 0;
         menuOpen = false;
+
+        // 悬停切换时清掉悬停计数，避免停在同一行反复触发。
+        hoverFrames = 0;
         FireAttempt(unit);
     }
 
     private void FireAttempt(AtkUnitBase* unit)
     {
         var index = (int)pendingNativeIndex;
-        Services.Log.Information($"[DCGroup] 角色选择：请求 worldId={pendingWorldId} 下标={index} 形态={pendingAttempt}");
+        Services.Log.Information($"[DCGroup] 角色选择：请求 worldId={pendingWorldId} 下标={index} " +
+                                 $"形态={pendingAttempt} 关窗={pendingClose}");
 
         switch (pendingAttempt)
         {
             case 0:
-                unit->FireCallbackInt(index);
+                if (pendingClose)
+                {
+                    unit->FireCallbackInt(index);
+                    break;
+                }
+
+                // 悬停模式优先用「不关窗」的单值回调。
+                FireOneValue(unit, index, close: false);
                 break;
 
             case 1:
-            {
-                var values = stackalloc AtkValue[1];
-                values[0].Type = AtkValueType.Int;
-                values[0].Int = index;
-                unit->FireCallback(1, values, true);
+                FireOneValue(unit, index, close: pendingClose);
                 break;
-            }
 
             default:
             {
@@ -630,13 +691,21 @@ internal sealed unsafe class CharaSelectWindow
                 values[0].Int = 0;
                 values[1].Type = AtkValueType.Int;
                 values[1].Int = index;
-                unit->FireCallback(2, values, true);
+                unit->FireCallback(2, values, pendingClose);
                 break;
             }
         }
     }
 
-    /// <summary>校验上一次点击是否生效：<c>AgentLobby.WorldId</c> 变成目标世界即成功。</summary>
+    private static void FireOneValue(AtkUnitBase* unit, int index, bool close)
+    {
+        var values = stackalloc AtkValue[1];
+        values[0].Type = AtkValueType.Int;
+        values[0].Int = index;
+        unit->FireCallback(1, values, close);
+    }
+
+    /// <summary>校验上一次请求是否生效：<c>AgentLobby.WorldId</c> 变成目标世界即成功。</summary>
     private void UpdatePending(AtkUnitBase* unit)
     {
         if (pendingWorldId == 0) return;
@@ -647,7 +716,8 @@ internal sealed unsafe class CharaSelectWindow
 
         if (current == pendingWorldId)
         {
-            Services.Log.Information($"[DCGroup] 角色选择：已选中 worldId={pendingWorldId}（形态 {pendingAttempt}）");
+            Services.Log.Information($"[DCGroup] 角色选择：已切换 worldId={pendingWorldId}" +
+                                     $"（形态 {pendingAttempt}，关窗={pendingClose}）");
             pendingWorldId = 0;
             return;
         }
@@ -658,7 +728,7 @@ internal sealed unsafe class CharaSelectWindow
         pendingAttempt++;
         if (pendingAttempt > 2)
         {
-            Services.Log.Warning($"[DCGroup] 角色选择：三次回调都没能切到 worldId={pendingWorldId}（当前 {current}）");
+            Services.Log.Warning($"[DCGroup] 角色选择：三种回调都没能切到 worldId={pendingWorldId}（当前 {current}）");
             pendingWorldId = 0;
             return;
         }
