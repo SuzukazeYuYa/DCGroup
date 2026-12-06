@@ -26,6 +26,12 @@ internal static unsafe class CharaSelectProbe
         "XIVLauncherCN",
         "DCGroup-chara-dump.txt");
 
+    /// <summary>当前已加载窗口的全名单（每轮覆盖写），用来确认目标 addon 的确切名字。</summary>
+    internal static readonly string NameListPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "XIVLauncherCN",
+        "DCGroup-addons.txt");
+
     private static readonly HashSet<string> Dumped = new(StringComparer.OrdinalIgnoreCase);
     private static DateTime nextScan = DateTime.MinValue;
 
@@ -73,6 +79,33 @@ internal static unsafe class CharaSelectProbe
         }
 
         if (visible.Count > 0) Services.Log.Debug($"[DCGroup] 当前可见窗口：{string.Join(", ", visible)}");
+        WriteNameList(manager);
+    }
+
+    /// <summary>把所有已加载窗口的名字与可见性写出来，目标窗口没打开时也能确认它叫什么。</summary>
+    private static void WriteNameList(RaptureAtkUnitManager* manager)
+    {
+        try
+        {
+            var list = manager->AtkUnitManager.AllLoadedUnitsList;
+            var count = Math.Min((int)list.Count, MaxAddonScanId);
+            var entries = list.Entries;
+            var text = new StringBuilder();
+            text.AppendLine($"=== 已加载窗口 {count} 个（时间 {DateTime.Now:HH:mm:ss}）===");
+
+            for (var i = 0; i < count; i++)
+            {
+                var unit = entries[i].Value;
+                if (unit == null || unit->NameString == null) continue;
+                text.AppendLine($"{unit->NameString} vis={unit->IsVisible} ready={unit->IsReady}");
+            }
+
+            File.WriteAllText(NameListPath, text.ToString(), Encoding.UTF8);
+        }
+        catch (Exception ex)
+        {
+            Services.Log.Error(ex, "[DCGroup] 写窗口名单失败");
+        }
     }
 
     private static bool Matches(string name) =>
@@ -88,7 +121,10 @@ internal static unsafe class CharaSelectProbe
             if (string.IsNullOrEmpty(text)) return false;
 
             Services.Log.Information(text);
-            File.WriteAllText(FilePath, text, Encoding.UTF8);
+
+            // 追加写：每个窗口留一段，避免后扫到的窗口把前一份覆盖掉。
+            var header = $"\r\n\r\n########## {name} @ {DateTime.Now:HH:mm:ss} ##########\r\n";
+            File.AppendAllText(FilePath, header + text, Encoding.UTF8);
             return true;
         }
         catch (Exception ex)
