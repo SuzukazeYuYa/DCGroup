@@ -400,7 +400,8 @@ internal sealed unsafe class WorldTravelWindow
         labels.AddRange(WorldData.Groups.Select(g => $"{g.Name}（{g.WorldIds.Count}）"));
 
         var menuMin = new Vector2(headerMin.X, headerMin.Y + headerSize.Y + 2 * unit);
-        var menuSize = new Vector2(Math.Max(headerSize.X, 150 * unit), labels.Count * itemHeight + 4 * unit);
+        // 菜单宽度与选择条完全一致（不再放大到 150），视觉上像被选择条拉出来的。
+        var menuSize = new Vector2(headerSize.X, labels.Count * itemHeight + 4 * unit);
         var menuMax = menuMin + menuSize;
 
         var draw = ImGui.GetForegroundDrawList();
