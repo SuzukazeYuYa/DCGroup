@@ -51,6 +51,15 @@ public sealed class Plugin : IDalamudPlugin
             Config.Save();
         }
 
+        // v4 → v5：行高 24 / 条宽 120 也写进代码作为基准，配置里只留微调量，默认 0 / 0。
+        if (Config.Version < 5)
+        {
+            Config.RowHeightOffset = 0f;
+            Config.ComboWidthOffset = 0f;
+            Config.Version = 5;
+            Config.Save();
+        }
+
         window = new WorldTravelWindow(Config, pluginInterface.UiBuilder.FontAtlas);
         settings = new SettingsUi(Config);
 

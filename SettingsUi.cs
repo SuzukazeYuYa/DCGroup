@@ -34,21 +34,28 @@ internal sealed class SettingsUi
         var changed = false;
 
         // 属性不能直接 ref，先取到局部变量，改完再写回。
-        var rowHeight = config.RowHeight;
+        // 这两个是「相对基准的微调」：0 就是原生观感（行高 24、条宽 120），不再让用户看到绝对值。
+        var rowHeightOffset = config.RowHeightOffset;
         ImGui.SetNextItemWidth(180);
-        if (ImGui.SliderFloat("行高", ref rowHeight, 18f, 32f, "%.0f"))
+        if (ImGui.SliderFloat("行高", ref rowHeightOffset, -6f, 8f, "%.0f"))
         {
-            config.RowHeight = rowHeight;
+            config.RowHeightOffset = rowHeightOffset;
             changed = true;
         }
 
-        var comboWidth = config.ComboWidth;
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip($"相对基准 24 的微调，0 = 24（当前 {WorldTravelWindow.ClampRowHeight(WorldTravelWindow.BaseRowHeight + config.RowHeightOffset):0}）");
+
+        var comboWidthOffset = config.ComboWidthOffset;
         ImGui.SetNextItemWidth(180);
-        if (ImGui.SliderFloat("大区选择条宽度", ref comboWidth, 80f, 210f, "%.0f"))
+        if (ImGui.SliderFloat("大区选择条宽度", ref comboWidthOffset, -40f, 90f, "%.0f"))
         {
-            config.ComboWidth = comboWidth;
+            config.ComboWidthOffset = comboWidthOffset;
             changed = true;
         }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip($"相对基准 120 的微调，0 = 120（当前 {WorldTravelWindow.ClampComboWidth(WorldTravelWindow.BaseComboWidth + config.ComboWidthOffset):0}）");
 
         var uiScale = config.UiScale;
         ImGui.SetNextItemWidth(180);
@@ -97,8 +104,8 @@ internal sealed class SettingsUi
 
         if (ImGui.Button("恢复默认外观"))
         {
-            config.RowHeight = 24f;
-            config.ComboWidth = 120f;
+            config.RowHeightOffset = 0f;
+            config.ComboWidthOffset = 0f;
             config.UiScale = 0f;
             config.UseGameFont = false;
             config.ReturnOffsetX = 0f;

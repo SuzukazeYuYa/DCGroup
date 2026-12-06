@@ -28,7 +28,7 @@
 - **「返回」按钮**：出现在「原始服务器」名称条的右侧，点击直接把目标设成 home world 并走原生确认流程；角色就站在 home world 上时按钮不显示。
 - 字体默认用 ImGui 自带字体；`/dcgroup font game` 可换回游戏 Axis 字体（在 ImGui 缩放 1.167 下会略糊，故不默认）。
 - 确认框（`SelectYesno`）打开期间，插件侧所有点击（行、箭头、菜单、返回按钮）全部锁住，保证确认框独占。
-- `/dcgroup config` 打开设置窗口：行高、选择条宽度、位置偏移、返回按钮偏移、缩放、字体、恢复默认。
+- `/dcgroup config` 打开设置窗口：行高微调、选择条宽度微调、位置偏移、返回按钮偏移、缩放、字体、恢复默认（行高与条宽的滑杆只显示相对基线的微调，0 = 原生观感）。
 
 ## 实现方式
 
@@ -78,7 +78,7 @@
 | 列表组件 | 节点 `20`，`ListLength=28` |
 | 列表 rect | screen `(1046,639)`，`210×340` |
 | 「服务器列表」标签 | 节点 `19`，screen `(1039,615)`，`204×20` |
-| 行高 | 固定 24 UI 单位（`RowHeight`） |
+| 行高 | 固定 24 UI 单位（`BaseRowHeight`，可加微调） |
 | 坐标换算 | `ScreenX/ScreenY` 即屏幕像素，系数 1.0（不是 `GlobalScale`） |
 
 > 注意：列表一旦被隐藏，`ListWidth/ListHeight/ItemHeight/NumVisibleRows/AllocatedItemRendererListLength` 全部失效（实测 `0x0`、`1x1`、`1`、`0`），
@@ -122,15 +122,15 @@ F:\FF14\XIVLauncherTestPlugin\DCGroup\
 | --- | --- |
 | `SelectedDataCenter` | 上次选的大区（0 = 全部），开窗时按所在世界重新覆盖 |
 | `SelectionInitialized` | 兼容旧配置保留，已不参与判断 |
-| `RowHeight` | 行高，UI 单位，默认 24（原生实测） |
-| `ComboWidth` | 选择条宽度，UI 单位，默认 120；下拉菜单与之等宽 |
+| `RowHeightOffset` | 行高微调，UI 单位，默认 0 —— 代码里 `BaseRowHeight = 24` 是实测基线，滑杆只做相对微调（夹在 18–32） |
+| `ComboWidthOffset` | 选择条宽度微调，默认 0 —— 基线 `BaseComboWidth = 120`，下拉菜单与之等宽（夹在 80–210） |
 | `ComboOffsetX/Y` | 选择条位置微调（未端到端验证，默认 0） |
 | `ReturnOffsetX/Y` | 「返回」按钮偏移，默认 0 / 0 —— 代码里 `(66, -20)` 是已实测对准的基线，滑杆只做相对微调 |
 | `UiScale` | 原生坐标 → ImGui 坐标的换算系数，默认 0 = 按 1:1 使用（国服实测正确）；个别缩放下可 `/dcgroup scale 1.25` 写死 |
 | `UseGameFont` | 是否用游戏 Axis 字体，默认 false |
 | `NativeList` / `FilterNativeList` | 原生列表筛选实验开关，**默认全关**，开了会崩（见实现方式一节的表） |
 
-配置版本 `Version` 当前为 4，迁移链：v1→v2 关掉实验开关，v2→v3 写入返回按钮校准值，v3→v4 把该值搬进代码基线、配置偏移归零。
+配置版本 `Version` 当前为 5，迁移链：v1→v2 关掉实验开关，v2→v3 写入返回按钮校准值，v3→v4 把该值搬进代码基线、配置偏移归零，v4→v5 把行高 24 / 条宽 120 同样搬进代码基线、微调量归零。
 
 ## 命令
 

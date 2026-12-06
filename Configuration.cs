@@ -14,11 +14,17 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>是否已经做过初始大区选择（首次运行时自动选中自己所在大区）。</summary>
     public bool SelectionInitialized { get; set; }
 
-    /// <summary>列表行高（UI 单位）。原生列表隐藏后 ItemHeight 是废值，用实测值 24。</summary>
-    public float RowHeight { get; set; } = 24f;
+    /// <summary>
+    /// 列表行高的微调量（UI 单位）。基准值 24 已写进代码（<c>WorldTravelWindow.BaseRowHeight</c>），
+    /// 这里默认 0 —— 也就是「不做微调，用原生观感」。
+    /// </summary>
+    public float RowHeightOffset { get; set; }
 
-    /// <summary>下拉菜单宽度（UI 单位）。参考原生 World Visit 的窄条，约为列表宽度的 0.8。</summary>
-    public float ComboWidth { get; set; } = 120f;
+    /// <summary>
+    /// 下拉菜单宽度的微调量（UI 单位）。基准值 120 已写进代码（<c>WorldTravelWindow.BaseComboWidth</c>），
+    /// 这里默认 0。
+    /// </summary>
+    public float ComboWidthOffset { get; set; }
 
     /// <summary>下拉菜单水平微调（UI 单位）。</summary>
     public float ComboOffsetX { get; set; }

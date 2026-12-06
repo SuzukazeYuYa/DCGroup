@@ -30,6 +30,26 @@ internal sealed unsafe class WorldTravelWindow
 {
     private const string AddonName = "WorldTravelSelect";
 
+    /// <summary>列表行高基准（实测原生 24）。配置里只存相对基准的微调，0 表示用基准值。</summary>
+    internal const float BaseRowHeight = 24f;
+
+    /// <summary>大区选择条宽度基准（原生 World Visit 的窄条观感）。配置里只存微调，0 表示用基准值。</summary>
+    internal const float BaseComboWidth = 120f;
+
+    /// <summary>行高允许的上下限，防止配置值把行压扁或撑爆列表区。</summary>
+    private const float MinRowHeight = 18f;
+    private const float MaxRowHeight = 32f;
+
+    /// <summary>选择条宽度允许的上下限。</summary>
+    private const float MinComboWidth = 80f;
+    private const float MaxComboWidth = 210f;
+
+    /// <summary>把「基准 + 微调」后的行高夹到安全区间。</summary>
+    internal static float ClampRowHeight(float value) => Math.Clamp(value, MinRowHeight, MaxRowHeight);
+
+    /// <summary>把「基准 + 微调」后的选择条宽度夹到安全区间。</summary>
+    internal static float ClampComboWidth(float value) => Math.Clamp(value, MinComboWidth, MaxComboWidth);
+
     /// <summary>覆盖在原生窗口上的透明层：不要装饰、不要背景、不接受焦点。</summary>
     private const ImGuiWindowFlags OverlayFlags =
         ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoMove |
@@ -310,7 +330,7 @@ internal sealed unsafe class WorldTravelWindow
     private void DrawDataCenterSelector(Vector2 anchorMin)
     {
         var unit = config.UiScale > 0f ? config.UiScale : 1f;
-        headerSize = new Vector2(Math.Min(config.ComboWidth * unit, 210 * unit), 24 * unit);
+        headerSize = new Vector2(ClampComboWidth(BaseComboWidth + config.ComboWidthOffset) * unit, 24 * unit);
         headerMin = new Vector2(
             anchorMin.X + config.ComboOffsetX * unit,
             anchorMin.Y + config.ComboOffsetY * unit);
@@ -496,7 +516,7 @@ internal sealed unsafe class WorldTravelWindow
     private void DrawRowList()
     {
         var unit = config.UiScale > 0f ? config.UiScale : 1f;
-        var rowH = config.RowHeight * unit;
+        var rowH = ClampRowHeight(BaseRowHeight + config.RowHeightOffset) * unit;
         var currentWorld = Services.PlayerState.CurrentWorld.RowId;
         var showHeaders = config.SelectedDataCenter == 0;
 
