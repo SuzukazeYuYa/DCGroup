@@ -340,7 +340,9 @@ internal sealed unsafe class WorldTravelWindow
 
             var label = CurrentDataCenterName();
             var textSize = ImGui.CalcTextSize(label);
-            draw.AddText(new Vector2(headerMin.X + TextInset(unit), headerMin.Y + (headerSize.Y - textSize.Y) * 0.5f),
+            // 大区名在两个箭头之间水平居中；服务器行仍与左侧文字列对齐，两者互不影响。
+            draw.AddText(new Vector2(headerMin.X + arrowW + (midW - textSize.X) * 0.5f,
+                    headerMin.Y + (headerSize.Y - textSize.Y) * 0.5f),
                 ImGui.ColorConvertFloat4ToU32(RowText), label);
 
             var cy = headerMin.Y + headerSize.Y * 0.5f;
