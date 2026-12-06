@@ -84,6 +84,7 @@ internal static unsafe class AddonDump
 
         DumpNodes(unit, log);
         DumpLists(unit, log);
+        DumpDropdowns(unit, log);
         DumpWorldTranslate(log);
         DumpAgent(log);
         return log.ToString();
@@ -102,7 +103,9 @@ internal static unsafe class AddonDump
                        $"local=({node->X},{node->Y}) screen=({node->ScreenX},{node->ScreenY}) " +
                        $"size={node->GetWidth()}x{node->GetHeight()}");
 
-            if (node->Type == NodeType.Component)
+            // 组件节点的 Type 是 1000 + 组件类型编号，所以 >=1000 的一律当组件读，把真实组件类型打出来，
+            // 便于确认窗口里有没有原生的 DropDownList（10）/ List（9）。
+            if ((int)node->Type >= 1000)
             {
                 var component = ((AtkComponentNode*)node)->Component;
                 if (component != null) log.Append($" comp={component->GetComponentType()}");
@@ -159,6 +162,33 @@ internal static unsafe class AddonDump
                 log.AppendLine($"  [{i}] rendererText='{text}' label='{label}' worldId={world}");
             }
         }
+    }
+
+    /// <summary>列出窗口里所有原生下拉（节点 4 那套藏在 vis=False 的老布局里），看能不能复用。</summary>
+    private static void DumpDropdowns(AtkUnitBase* unit, StringBuilder log)
+    {
+        var uld = &unit->UldManager;
+        log.AppendLine("-- dropdowns --");
+
+        var found = false;
+        for (var i = 0; i < uld->NodeListCount; i++)
+        {
+            var node = uld->NodeList[i];
+            if (node == null || (int)node->Type < 1000) continue;
+
+            var component = ((AtkComponentNode*)node)->Component;
+            if (component == null || component->GetComponentType() != ComponentType.DropDownList) continue;
+
+            var dropdown = (AtkComponentDropDownList*)component;
+            found = true;
+            log.AppendLine($"  node={node->NodeId} vis={node->IsVisible()} " +
+                           $"screen=({node->ScreenX},{node->ScreenY}) size={node->GetWidth()}x{node->GetHeight()} " +
+                           $"selected={dropdown->GetSelectedItemIndex()} open={dropdown->IsOpen} " +
+                           $"preview={dropdown->ShowPreview} " +
+                           $"listLength={(dropdown->List == null ? "null" : dropdown->List->ListLength.ToString())}");
+        }
+
+        if (!found) log.AppendLine("  (none)");
     }
 
     private static void DumpWorldTranslate(StringBuilder log)

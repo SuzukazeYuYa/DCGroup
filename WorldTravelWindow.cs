@@ -68,6 +68,12 @@ internal sealed unsafe class WorldTravelWindow
     private Vector2 headerSize;
     private bool menuOpen;
 
+    /// <summary>探针开关：显示隐藏分支（节点 2）里的原生大区下拉，隐藏当前 TreeList。</summary>
+    private bool legacyMode;
+    private bool legacyModeApplied;
+    private string appliedSignature = string.Empty;
+    private string lastDestination = string.Empty;
+
     internal WorldTravelWindow(Configuration config, IFontAtlas fontAtlas)
     {
         this.config = config;
@@ -98,6 +104,8 @@ internal sealed unsafe class WorldTravelWindow
         list = null;
         dumpedForThisOpen = false;
         menuOpen = false;
+        appliedSignature = string.Empty;
+        lastDestination = string.Empty;
         ApplyInitialSelection();
     }
 
@@ -154,29 +162,54 @@ internal sealed unsafe class WorldTravelWindow
         if (list == null) list = ResolveList(unit);
         if (list == null) return;
 
+        // 探针：把隐藏分支（原生大区下拉 + 老布局列表）显示出来，其它一概不画。
+        if (legacyMode)
+        {
+            ApplyLegacyVisibility(unit, true);
+            return;
+        }
+
+        if (legacyModeApplied)
+        {
+            ApplyLegacyVisibility(unit, false);
+            legacyModeApplied = false;
+        }
+
         var (min, size) = MeasureList(unit, list);
         if (size.X < 8 || size.Y < 8) return;
 
-        HideNativeList(list);
-
-        if (!dumpedForThisOpen)
-        {
-            dumpedForThisOpen = true;
-            AddonDump.AutoWrite(unit);
-        }
-
-        // 全部文字改用游戏字体（Axis 20px），字体未就绪时退回 ImGui 默认字体。
         var fontScope = gameFont.Available ? gameFont.Push() : null;
         try
         {
-            DrawDataCenterSelector(min);
-            DrawWorldRows(min, min + size);
-            DrawDataCenterMenu();
+            if (config.NativeList)
+            {
+                // 列表保持原生：不隐藏、不自绘，只把条目数与文字改成当前分组。
+                ApplyNativeListFilter(unit);
+                WatchNativeSelection();
+                DrawDataCenterSelector(min);
+                DrawDataCenterMenu();
+            }
+            else
+            {
+                HideNativeList(list);
+                DrawDataCenterSelector(min);
+                var unitScale = config.UiScale > 0f ? config.UiScale : 1f;
+                var rowsMin = new Vector2(min.X, headerMin.Y + headerSize.Y + 2 * unitScale);
+                DrawWorldRows(rowsMin, min + size);
+                DrawDataCenterMenu();
+            }
+
             UpdateTravelAttempt();
         }
         finally
         {
             fontScope?.Dispose();
+        }
+
+        if (!dumpedForThisOpen)
+        {
+            dumpedForThisOpen = true;
+            AddonDump.AutoWrite(unit);
         }
     }
 
@@ -218,17 +251,29 @@ internal sealed unsafe class WorldTravelWindow
         hiddenNode = null;
     }
 
+    /// <summary>切换列表模式后重置缓存，让下一帧重新套用。</summary>
+    internal void Reload()
+    {
+        appliedSignature = string.Empty;
+        lastDestination = string.Empty;
+        RestoreNativeList();
+    }
+
     /// <summary>
     /// 大区选择区：画一条“大区：陆行鸟 ▾”的标题条，点一下在下方弹出菜单。
     /// 形状与交互按游戏右键菜单做（悬停高亮、点选生效、ESC/点列表关闭）。
     /// </summary>
+    /// <summary>
+    /// 大区选择条 + 列表的分层：标题条占列表区域顶部一条 24px，服务器行从它下面开始，
+    /// 这样不会再盖住原生「服务器列表」文字标签。
+    /// </summary>
     private void DrawDataCenterSelector(Vector2 listMin)
     {
         var unit = config.UiScale > 0f ? config.UiScale : 1f;
-        headerSize = new Vector2(config.ComboWidth * unit, 22 * unit);
+        headerSize = new Vector2(Math.Min(config.ComboWidth * unit, 210 * unit), 24 * unit);
         headerMin = new Vector2(
             listMin.X + config.ComboOffsetX * unit,
-            listMin.Y - headerSize.Y - 4 * unit + config.ComboOffsetY * unit);
+            listMin.Y + config.ComboOffsetY * unit);
 
         ImGui.SetNextWindowPos(headerMin);
         ImGui.SetNextWindowSize(headerSize);
@@ -265,7 +310,10 @@ internal sealed unsafe class WorldTravelWindow
         ImGui.PopStyleVar(3);
     }
 
-    /// <summary>大区菜单本体；条目数与分组表一致，选中即生效并关闭。</summary>
+    /// <summary>
+    /// 大区菜单：直接用前景绘制层画（<see cref="ImGui.GetForegroundDrawList"/>），
+    /// 因此永远盖在列表之上，不受 ImGui 窗口 z-order 影响。命中测试手动做。
+    /// </summary>
     private void DrawDataCenterMenu()
     {
         if (!menuOpen) return;
@@ -278,61 +326,53 @@ internal sealed unsafe class WorldTravelWindow
 
         var unit = config.UiScale > 0f ? config.UiScale : 1f;
         var itemHeight = 24 * unit;
-        var entries = 1 + WorldData.Groups.Count;
+        var labels = new List<string> { "全部大区" };
+        labels.AddRange(WorldData.Groups.Select(g => $"{g.Name}（{g.WorldIds.Count}）"));
+
         var menuMin = new Vector2(headerMin.X, headerMin.Y + headerSize.Y + 2 * unit);
-        var menuSize = new Vector2(Math.Max(headerSize.X, 150 * unit), entries * itemHeight + 4 * unit);
+        var menuSize = new Vector2(Math.Max(headerSize.X, 150 * unit), labels.Count * itemHeight + 4 * unit);
+        var menuMax = menuMin + menuSize;
 
-        ImGui.SetNextWindowPos(menuMin);
-        ImGui.SetNextWindowSize(menuSize);
+        var draw = ImGui.GetForegroundDrawList();
+        draw.AddRectFilled(menuMin, menuMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.06f, 0.06f, 0.08f, 0.97f)));
+        draw.AddRect(menuMin, menuMax, ImGui.ColorConvertFloat4ToU32(RowBorder));
 
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowMinSize, new Vector2(1, 1));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(2 * unit, 2 * unit));
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(0, 0));
-
-        if (ImGui.Begin("###DCGroupMenu", OverlayFlags))
+        var mouse = ImGui.GetMousePos();
+        var hoveredIndex = -1;
+        for (var i = 0; i < labels.Count; i++)
         {
-            var draw = ImGui.GetWindowDrawList();
-            draw.AddRectFilled(menuMin, menuMin + menuSize, ImGui.ColorConvertFloat4ToU32(new Vector4(0.06f, 0.06f, 0.08f, 0.97f)));
-            draw.AddRect(menuMin, menuMin + menuSize, ImGui.ColorConvertFloat4ToU32(RowBorder));
-
-            if (ImGui.BeginChild("##menuScroll", new Vector2(0, 0)))
-            {
-                var innerWidth = ImGui.GetContentRegionAvail().X;
-
-                if (DrawMenuEntry("全部大区", config.SelectedDataCenter == 0, innerWidth, itemHeight))
-                    SelectDataCenter(0);
-
-                foreach (var group in WorldData.Groups)
-                    if (DrawMenuEntry($"{group.Name}（{group.WorldIds.Count}）", config.SelectedDataCenter == group.DataCenterId, innerWidth, itemHeight))
-                        SelectDataCenter(group.DataCenterId);
-
-                ImGui.EndChild();
-            }
+            var itemMin = new Vector2(menuMin.X + 2 * unit, menuMin.Y + 2 * unit + i * itemHeight);
+            var itemMax = new Vector2(menuMax.X - 2 * unit, itemMin.Y + itemHeight);
+            if (mouse.X >= itemMin.X && mouse.X <= itemMax.X && mouse.Y >= itemMin.Y && mouse.Y <= itemMax.Y)
+                hoveredIndex = i;
         }
 
-        ImGui.End();
-        ImGui.PopStyleVar(3);
-    }
+        for (var i = 0; i < labels.Count; i++)
+        {
+            var itemMin = new Vector2(menuMin.X + 2 * unit, menuMin.Y + 2 * unit + i * itemHeight);
+            var itemMax = new Vector2(menuMax.X - 2 * unit, itemMin.Y + itemHeight);
+            if (i == hoveredIndex)
+                draw.AddRectFilled(itemMin, itemMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.24f, 0.22f, 0.30f, 1f)));
 
-    private bool DrawMenuEntry(string label, bool selected, float width, float height)
-    {
-        var origin = ImGui.GetCursorScreenPos();
-        ImGui.PushID(label);
-        var clicked = ImGui.InvisibleButton("##entry", new Vector2(width, height));
-        var hovered = ImGui.IsItemHovered();
-        ImGui.PopID();
+            var selected = config.SelectedDataCenter == (i == 0 ? 0 : WorldData.Groups[i - 1].DataCenterId);
+            var textSize = ImGui.CalcTextSize(labels[i]);
+            draw.AddText(new Vector2(itemMin.X + (itemMax.X - itemMin.X - textSize.X) * 0.5f,
+                    itemMin.Y + (itemHeight - textSize.Y) * 0.5f),
+                ImGui.ColorConvertFloat4ToU32(selected ? RowTextDim : RowText), labels[i]);
+        }
 
-        var draw = ImGui.GetWindowDrawList();
-        var min = origin;
-        var max = new Vector2(origin.X + width, origin.Y + height);
-        if (hovered) draw.AddRectFilled(min, max, ImGui.ColorConvertFloat4ToU32(new Vector4(0.24f, 0.22f, 0.30f, 1f)));
+        if (!ImGui.IsMouseClicked(ImGuiMouseButton.Left)) return;
 
-        var textSize = ImGui.CalcTextSize(label);
-        draw.AddText(new Vector2(min.X + (width - textSize.X) * 0.5f, min.Y + (height - textSize.Y) * 0.5f),
-            ImGui.ColorConvertFloat4ToU32(selected ? RowTextDim : RowText), label);
+        if (hoveredIndex >= 0)
+        {
+            SelectDataCenter(hoveredIndex == 0 ? 0u : WorldData.Groups[hoveredIndex - 1].DataCenterId);
+            return;
+        }
 
-        if (clicked) menuOpen = false;
-        return clicked;
+        // 点菜单外（且不是标题条）就关闭。
+        var inHeader = mouse.X >= headerMin.X && mouse.X <= headerMin.X + headerSize.X &&
+                       mouse.Y >= headerMin.Y && mouse.Y <= headerMin.Y + headerSize.Y;
+        if (!inHeader) menuOpen = false;
     }
 
     private string CurrentDataCenterName() =>
@@ -508,5 +548,128 @@ internal sealed unsafe class WorldTravelWindow
         config.SelectedDataCenter = dataCenterId;
         config.SelectionInitialized = true;
         config.Save();
+    }
+
+    /// <summary>
+    /// 原生列表筛选：不改可见性、不画一行，只把 TreeList 的条目数与每行文字换成当前分组。
+    /// 这样行高、悬停、选中、滚动全是游戏的，插件只提供数据。
+    /// </summary>
+    private void ApplyNativeListFilter(AtkUnitBase* unit)
+    {
+        var node = FindNodeById(unit, 20);
+        var component = node == null ? null : ((AtkComponentNode*)node)->Component;
+        if (component == null || component->GetComponentType() != ComponentType.TreeList) return;
+
+        var tree = (AtkComponentTreeList*)component;
+        var names = CurrentWorldNames();
+
+        var signature = $"{config.SelectedDataCenter}|{string.Join(",", names)}";
+        if (signature == appliedSignature) return;
+
+        if (node->IsVisible() == false) node->ToggleVisibility(true);
+
+        tree->SetItemCount((short)names.Length);
+        for (var i = 0; i < names.Length; i++) tree->SetItemLabel(i, names[i]);
+
+        appliedSignature = signature;
+        Services.Log.Information($"[DCGroup] 原生列表 → {names.Length} 条：{string.Join(",", names)}");
+    }
+
+    /// <summary>当前分组要显示的服务器名；「全部大区」时退回数组里的 28 台原名。</summary>
+    private string[] CurrentWorldNames()
+    {
+        if (WorldData.FindGroup(config.SelectedDataCenter) is { } group)
+            return group.WorldIds.Select(WorldData.GetName).ToArray();
+
+        var entries = WorldTranslate.ReadAll();
+        if (!WorldTranslate.TryGetWorldRange(entries, 28, out var start, out var last))
+            return [];
+
+        return entries[start..(last + 1)].Where(x => x.Length > 0).ToArray();
+    }
+
+    /// <summary>
+    /// 原生点击兜底：游戏按它自己的下标写目标服，可能和我们显示的行对不上。
+    /// 一旦发现 agent 目标变了、且这个目标在数组里的行号对应的应该是别的服，就取消并改发正确下标。
+    /// </summary>
+    private void WatchNativeSelection()
+    {
+        var agent = AgentWorldTravel.Instance();
+        if (agent == null) return;
+
+        var destination = agent->DestinationWorldName.ToString();
+        if (destination == lastDestination) return;
+        lastDestination = destination;
+
+        if (destination.Length == 0 || pendingWorld != 0) return;
+
+        var entries = WorldTranslate.ReadAll();
+        if (!WorldTranslate.TryGetWorldRange(entries, 28, out var start, out var last)) return;
+
+        var row = Array.IndexOf(entries, destination, start, last - start + 1);
+        if (row < 0) return;
+
+        var names = CurrentWorldNames();
+        var rowOffset = row - start;
+        if (rowOffset >= names.Length) return;
+        if (names[rowOffset] == destination) return;
+
+        // 行号 rowOffset 上显示的是 names[rowOffset]，游戏却写成了别的服 → 改发正确下标。
+        var worldId = WorldData.TryGetId(names[rowOffset], out var id) ? id : 0;
+        if (worldId == 0) return;
+
+        Services.Log.Warning($"[DCGroup] 原生点击落到 '{destination}'，行 {rowOffset} 应为 '{names[rowOffset]}'，改发正确下标");
+        WorldTranslate.CancelYesNo();
+
+        var unit = (AtkUnitBase*)(nint)Services.GameGui.GetAddonByName(AddonName);
+        if (unit == null || !unit->IsVisible) return;
+
+        if (WorldTranslate.TryGetSelectIndex(entries, names[rowOffset], 28, out var selectIndex))
+        {
+            pendingWorld = worldId;
+            pendingName = names[rowOffset];
+            pendingCandidates = [selectIndex];
+            pendingStep = 0;
+            FireAttempt(unit);
+        }
+    }
+
+    /// <summary>探针：开关隐藏分支（节点 2 里的原生大区下拉 + 老布局列表）。</summary>
+    internal string ToggleLegacy()
+    {
+        var unit = (AtkUnitBase*)(nint)Services.GameGui.GetAddonByName(AddonName);
+        if (unit == null || !unit->IsVisible) return "请先打开跨界传送窗口";
+
+        legacyMode = !legacyMode;
+        if (!legacyMode) ApplyLegacyVisibility(unit, false);
+        else ApplyLegacyVisibility(unit, true);
+
+        return legacyMode
+            ? "已切到隐藏分支：原生大区下拉 + 老布局列表，看一眼窗口显示成什么样，再 /dcgroup dump"
+            : "已切回「隐藏 + 自绘」模式";
+    }
+
+    /// <summary>把节点 2（隐藏布局）和节点 20（TreeList）的可见性对调。</summary>
+    private void ApplyLegacyVisibility(AtkUnitBase* unit, bool legacy)
+    {
+        var legacyRoot = FindNodeById(unit, 2);
+        if (legacyRoot != null && legacyRoot->IsVisible() != legacy) legacyRoot->ToggleVisibility(legacy);
+
+        var treeList = FindNodeById(unit, 20);
+        if (treeList != null && treeList->IsVisible() == legacy) treeList->ToggleVisibility(!legacy);
+
+        legacyModeApplied = legacy;
+    }
+
+    private static AtkResNode* FindNodeById(AtkUnitBase* unit, uint id)
+    {
+        var uld = &unit->UldManager;
+        for (var i = 0; i < uld->NodeListCount; i++)
+        {
+            var node = uld->NodeList[i];
+            if (node != null && node->NodeId == id) return node;
+        }
+
+        return null;
     }
 }

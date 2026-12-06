@@ -70,8 +70,19 @@ public sealed class Plugin : IDalamudPlugin
                 Services.Chat.Print($"[DCGroup] UiScale = {(Config.UiScale <= 0f ? "自动" : Config.UiScale.ToString("0.###"))}");
                 break;
 
+            case "list" when args.Length > 1 && (args[1] is "native" or "overlay"):
+                Config.NativeList = args[1] == "native";
+                Config.Save();
+                window.Reload();
+                Services.Chat.Print($"[DCGroup] 列表模式 = {(Config.NativeList ? "原生 TreeList" : "插件自绘")}");
+                break;
+
+            case "legacy":
+                Services.Chat.Print($"[DCGroup] {window.ToggleLegacy()}");
+                break;
+
             default:
-                Services.Chat.Print("[DCGroup] /dcgroup dump | /dcgroup scale <值>");
+                Services.Chat.Print("[DCGroup] /dcgroup dump | scale <值> | list native|overlay | legacy");
                 break;
         }
     }

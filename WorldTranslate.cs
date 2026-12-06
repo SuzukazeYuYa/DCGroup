@@ -67,6 +67,26 @@ internal static unsafe class WorldTranslate
         return false;
     }
 
+    /// <summary>
+    /// 反推服务器列表段在数组里的范围：起点 = 最后一个非空下标 − 列表长度 + 1。
+    /// 同时用于「按名字算回调值」和「按名字找回它在第几行」。
+    /// </summary>
+    internal static bool TryGetWorldRange(string[] entries, int listLength, out int start, out int last)
+    {
+        start = -1;
+        last = -1;
+
+        for (var i = 0; i < entries.Length; i++)
+            if (entries[i].Length > 0) last = i;
+
+        if (last < 0) return false;
+
+        start = last + 1 - Math.Max(listLength, 1);
+        if (start < 0) start = 0;
+
+        return start <= last;
+    }
+
     private static StringArrayData* GetArray()
     {
         var module = RaptureAtkModule.Instance();

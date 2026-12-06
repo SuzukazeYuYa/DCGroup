@@ -32,6 +32,12 @@ public sealed class Configuration : IPluginConfiguration
     /// </summary>
     public float UiScale { get; set; }
 
+    /// <summary>
+    /// true = 列表交给原生 TreeList（只改写条目数与每行文字，外观/悬停/选中全归游戏）；
+    /// false = 退回旧方案（隐藏原生列表、由插件自绘行）。
+    /// </summary>
+    public bool NativeList { get; set; } = true;
+
     [JsonIgnore] private IDalamudPluginInterface PluginInterface { get; set; } = null!;
 
     public void Initialize(IDalamudPluginInterface pluginInterface) => PluginInterface = pluginInterface;
