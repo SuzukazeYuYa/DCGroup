@@ -14,6 +14,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private readonly IDalamudPluginInterface pluginInterface;
     private readonly WorldTravelWindow window;
+    private readonly CharaSelectWindow charaSelect;
     private readonly SettingsUi settings;
 
     public Plugin(IDalamudPluginInterface pluginInterface)
@@ -61,6 +62,7 @@ public sealed class Plugin : IDalamudPlugin
         }
 
         window = new WorldTravelWindow(Config, pluginInterface.UiBuilder.FontAtlas);
+        charaSelect = new CharaSelectWindow(Config);
         settings = new SettingsUi(Config);
 
         Services.Commands.AddHandler(CommandName, new CommandInfo(OnCommand)
@@ -74,7 +76,15 @@ public sealed class Plugin : IDalamudPlugin
         Services.AddonLifecycle.RegisterListener(AddonEvent.PreHide, AddonName, window.OnAddonEvent);
         Services.AddonLifecycle.RegisterListener(AddonEvent.PreFinalize, AddonName, window.OnAddonEvent);
 
+        // 角色选择界面的「选择服务器」窗口：只在大厅出现，与游戏内窗口互不影响。
+        Services.AddonLifecycle.RegisterListener(AddonEvent.PostSetup, CharaSelectWindow.AddonName, charaSelect.OnAddonEvent);
+        Services.AddonLifecycle.RegisterListener(AddonEvent.PostOpen, CharaSelectWindow.AddonName, charaSelect.OnAddonEvent);
+        Services.AddonLifecycle.RegisterListener(AddonEvent.PostRefresh, CharaSelectWindow.AddonName, charaSelect.OnAddonEvent);
+        Services.AddonLifecycle.RegisterListener(AddonEvent.PreHide, CharaSelectWindow.AddonName, charaSelect.OnAddonEvent);
+        Services.AddonLifecycle.RegisterListener(AddonEvent.PreFinalize, CharaSelectWindow.AddonName, charaSelect.OnAddonEvent);
+
         pluginInterface.UiBuilder.Draw += window.Draw;
+        pluginInterface.UiBuilder.Draw += charaSelect.Draw;
         pluginInterface.UiBuilder.Draw += settings.Draw;
         pluginInterface.UiBuilder.Draw += CharaSelectProbe.Tick;
 
@@ -88,13 +98,16 @@ public sealed class Plugin : IDalamudPlugin
     public void Dispose()
     {
         pluginInterface.UiBuilder.Draw -= window.Draw;
+        pluginInterface.UiBuilder.Draw -= charaSelect.Draw;
         pluginInterface.UiBuilder.Draw -= settings.Draw;
         pluginInterface.UiBuilder.Draw -= CharaSelectProbe.Tick;
         pluginInterface.UiBuilder.OpenConfigUi -= settings.Toggle;
         pluginInterface.UiBuilder.OpenMainUi -= settings.Toggle;
         Services.AddonLifecycle.UnregisterListener(window.OnAddonEvent);
+        Services.AddonLifecycle.UnregisterListener(charaSelect.OnAddonEvent);
         Services.Commands.RemoveHandler(CommandName);
         window.RestoreNativeList();
+        charaSelect.Restore();
     }
 
     private void OnCommand(string command, string arguments)
