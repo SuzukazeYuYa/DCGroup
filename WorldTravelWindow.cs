@@ -179,10 +179,10 @@ internal sealed unsafe class WorldTravelWindow
         var fontScope = gameFont.Available ? gameFont.Push() : null;
         try
         {
-            if (config.NativeList)
+            if (config.NativeList && config.FilterNativeList)
             {
-                // 原生列表保持原样（28 行、原生顺序、原生点击），只把不属于当前分组的行置灰。
-                // 这样点击永远走游戏自己的下标，不会传错服；外观、行高、滚动全是原生的。
+                // 实验分支：原生列表保持原样，只把不属于当前分组的行置灰。
+                // 国服客户端上写列表内存会崩，所以默认不走这里（两个开关都默认关）。
                 try
                 {
                     ApplyDisabledFilter(unit);
@@ -198,7 +198,8 @@ internal sealed unsafe class WorldTravelWindow
             }
             else
             {
-                    HideNativeList(list);
+                // 稳定分支：隐藏原生列表，按当前分组自绘同样条数的行，点击走已验证的回调下标。
+                HideNativeList(list);
                 DrawDataCenterSelector(min);
                 var unitScale = config.UiScale > 0f ? config.UiScale : 1f;
                 var rowsMin = new Vector2(min.X, headerMin.Y + headerSize.Y + 2 * unitScale);

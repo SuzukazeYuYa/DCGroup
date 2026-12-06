@@ -23,6 +23,15 @@ public sealed class Plugin : IDalamudPlugin
         Config = pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         Config.Initialize(pluginInterface);
 
+        // v1 → v2：原生列表实验开关默认关闭（该路径在国服客户端会崩），已保存的配置一并纠正。
+        if (Config.Version < 2)
+        {
+            Config.NativeList = false;
+            Config.FilterNativeList = false;
+            Config.Version = 2;
+            Config.Save();
+        }
+
         window = new WorldTravelWindow(Config, pluginInterface.UiBuilder.FontAtlas);
 
         Services.Commands.AddHandler(CommandName, new CommandInfo(OnCommand)
@@ -72,9 +81,10 @@ public sealed class Plugin : IDalamudPlugin
 
             case "list" when args.Length > 1 && (args[1] is "native" or "overlay"):
                 Config.NativeList = args[1] == "native";
+                Config.FilterNativeList = Config.NativeList;
                 Config.Save();
                 window.Reload();
-                Services.Chat.Print($"[DCGroup] 列表模式 = {(Config.NativeList ? "原生 TreeList" : "插件自绘")}");
+                Services.Chat.Print($"[DCGroup] 列表模式 = {(Config.NativeList ? "原生置灰（实验，可能崩）" : "插件自绘（稳定）")}");
                 break;
 
             case "legacy":

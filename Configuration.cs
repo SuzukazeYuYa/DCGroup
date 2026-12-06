@@ -36,13 +36,17 @@ public sealed class Configuration : IPluginConfiguration
     /// true = 列表交给原生 TreeList（只改写条目数与每行文字，外观/悬停/选中全归游戏）；
     /// false = 退回旧方案（隐藏原生列表、由插件自绘行）。
     /// </summary>
-    public bool NativeList { get; set; } = true;
+    /// <summary>
+    /// true = 尝试在原生 TreeList 上做筛选（置灰）。实测该路径在国服客户端会崩
+    /// （<c>SetItemDisabledState</c> 访问未创建的渲染器），因此默认关闭。
+    /// </summary>
+    public bool NativeList { get; set; }
 
     /// <summary>
     /// true = 在原生列表上把非本组行置灰（<c>SetItemDisabledState</c>）。
-    /// 若某个客户端上该调用会崩，可用 <c>/dcgroup filter off</c> 关掉，列表完全不被触碰。
+    /// 与 <see cref="NativeList"/> 一起构成实验开关，默认全关，插件不写任何列表内存。
     /// </summary>
-    public bool FilterNativeList { get; set; } = true;
+    public bool FilterNativeList { get; set; }
 
     [JsonIgnore] private IDalamudPluginInterface PluginInterface { get; set; } = null!;
 
