@@ -118,15 +118,20 @@ internal sealed unsafe class WorldTravelWindow
         ApplyInitialSelection();
     }
 
-    /// <summary>首次运行时默认选中自己所在的大区，避免一打开还是「全部大区」。</summary>
+    /// <summary>
+    /// 默认选中规则：每次打开窗口都把选择条指到「当前所在世界所属的大区」，
+    /// 而不是沿用上次的手动选择——避免换服后一打开还停在旧大区上。
+    /// </summary>
     private void ApplyInitialSelection()
     {
-        if (config.SelectionInitialized) return;
+        config.SelectionInitialized = true;
 
         var currentWorld = Services.PlayerState.CurrentWorld.RowId;
-        if (WorldData.FindGroupByWorld(currentWorld) is { } group) config.SelectedDataCenter = group.DataCenterId;
+        if (WorldData.FindGroupByWorld(currentWorld) is not { } group) return;
+        if (config.SelectedDataCenter == group.DataCenterId) return;
 
-        config.SelectionInitialized = true;
+        config.SelectedDataCenter = group.DataCenterId;
+        appliedSignature = string.Empty;
         config.Save();
     }
 
