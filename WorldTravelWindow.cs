@@ -188,12 +188,20 @@ internal sealed unsafe class WorldTravelWindow
             if (config.NativeList)
             {
                 // 列表保持原生：不隐藏、不自绘，只把条目数与文字改成当前分组。
-                ApplyNativeListFilter(unit);
-                HandleNativeClicks(unit);
-                WatchNativeSelection();
+                // 原生指针操作单独兜住异常，否则某一帧出错会把标题条一起吞掉、看起来就是“点不动”。
+                try
+                {
+                    ApplyNativeListFilter(unit);
+                    HandleNativeClicks(unit);
+                    WatchNativeSelection();
+                }
+                catch (Exception ex)
+                {
+                    Services.Log.Error(ex, "[DCGroup] 原生列表操作失败");
+                }
 
-                // 原生列表铺满整个区域，标题条只能放到「服务器列表」标签右边的空白处。
-                DrawDataCenterSelector(HeaderAnchorForNativeList(unit, min));
+                var anchor = HeaderAnchorForNativeList(unit, min);
+                DrawDataCenterSelector(anchor);
                 DrawDataCenterMenu();
             }
             else
@@ -567,6 +575,11 @@ internal sealed unsafe class WorldTravelWindow
     /// 原生列表筛选：不改可见性、不画一行，只把 TreeList 的条目数与每行文字换成当前分组。
     /// 这样行高、悬停、选中、滚动全是游戏的，插件只提供数据。
     /// </summary>
+    /// <remarks>
+    /// 注意：<c>AtkComponentTreeList</c> 是**内嵌** <c>AtkComponentList</c>，不是继承，
+    /// 所以取 <c>ListLength/ItemHeight/NumVisibleRows</c> 必须走 <c>GetComponentListById</c>，
+    /// 不能把 TreeList 指针强转成 List（会读到父结构里的无关字段）。
+    /// </remarks>
     private void ApplyNativeListFilter(AtkUnitBase* unit)
     {
         var node = FindNodeById(unit, 20);
@@ -574,7 +587,7 @@ internal sealed unsafe class WorldTravelWindow
         if (component == null || component->GetComponentType() != ComponentType.TreeList) return;
 
         var tree = (AtkComponentTreeList*)component;
-        var list = (AtkComponentList*)component;
+        var list = unit->GetComponentListById(20);
         var names = CurrentWorldNames();
         if (names.Length == 0) return;
 
@@ -592,9 +605,12 @@ internal sealed unsafe class WorldTravelWindow
         tree->ScrollToItem(0);
 
         appliedSignature = SignatureOf(names);
+        var itemHeight = list == null ? -1 : list->ItemHeight;
         Services.Log.Information($"[DCGroup] 原生列表 {current}→{tree->GetItemCount()} 条" +
-                                 $"（期望 {names.Length}，ListLength={list->ListLength}，rows={list->NumVisibleRows}）");
-        Services.Chat.Print($"[DCGroup] 列表 {current}→{tree->GetItemCount()} 条（原生 ListLength={list->ListLength}）");
+                                 $"（期望 {names.Length}，ListLength={(list == null ? -1 : list->ListLength)}，" +
+                                 $"ItemHeight={itemHeight}，rows={(list == null ? -1 : list->NumVisibleRows)}）");
+        Services.Chat.Print($"[DCGroup] 列表 {current}→{tree->GetItemCount()} 条" +
+                            $"（ListLength={(list == null ? -1 : list->ListLength)}，行高={itemHeight}）");
     }
 
     private static string SignatureOf(string[] names) => $"{names.Length}|{string.Join(",", names)}";
@@ -610,6 +626,9 @@ internal sealed unsafe class WorldTravelWindow
         var component = node == null ? null : ((AtkComponentNode*)node)->Component;
         if (component == null || component->GetComponentType() != ComponentType.TreeList) return;
 
+        var list = unit->GetComponentListById(20);
+        if (list == null) return;
+
         var tree = (AtkComponentTreeList*)component;
         if (!nativeInputDisabled)
         {
@@ -617,8 +636,8 @@ internal sealed unsafe class WorldTravelWindow
             nativeInputDisabled = true;
         }
 
-        var list = (AtkComponentList*)component;
-        var itemHeight = list->ItemHeight * (node->ScaleY <= 0 ? 1f : node->ScaleY);
+        var scaleY = node->ScaleY <= 0 ? 1f : node->ScaleY;
+        var itemHeight = list->ItemHeight * scaleY;
         if (itemHeight <= 1f) return;
 
         var names = CurrentWorldNames();
