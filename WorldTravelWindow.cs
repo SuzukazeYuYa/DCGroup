@@ -570,11 +570,26 @@ internal sealed unsafe class WorldTravelWindow
         if (Services.PlayerState.CurrentWorld.RowId == home) return;
 
         var scale = config.UiScale > 0f ? config.UiScale : 1f;
-        var root = unit->RootNode;
-        var min = new Vector2(
-            root->ScreenX + 160 * scale + config.ReturnOffsetX * scale,
-            root->ScreenY + 58 * scale + config.ReturnOffsetY * scale);
         var size = new Vector2(56 * scale, 22 * scale);
+
+        // 锚点：节点 13 是「原始服务器」名称那一行的文字条（右对齐显示 home 服名）。
+        // 按钮放在名称左侧、与名称行垂直居中，这样不会压住名字、也不会飘到上一行。
+        var nameBand = FindNodeById(unit, 13);
+        Vector2 min;
+        if (nameBand != null)
+        {
+            var nameWidth = ImGui.CalcTextSize(WorldData.GetName(home)).X;
+            min = new Vector2(
+                nameBand->ScreenX + nameBand->GetWidth() - nameWidth - 8 * scale - size.X,
+                nameBand->ScreenY + (nameBand->GetHeight() - size.Y) * 0.5f);
+        }
+        else
+        {
+            var root = unit->RootNode;
+            min = new Vector2(root->ScreenX + 160 * scale, root->ScreenY + 72 * scale);
+        }
+
+        min += new Vector2(config.ReturnOffsetX, config.ReturnOffsetY) * scale;
 
         ImGui.SetNextWindowPos(min);
         ImGui.SetNextWindowSize(size);
