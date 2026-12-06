@@ -1,0 +1,12 @@
+# 统一行尾：本仓库是 Windows 下的 .NET 项目，检出时一律用 CRLF
+* text=auto eol=crlf
+
+*.cs      text eol=crlf
+*.csproj  text eol=crlf
+*.json    text eol=crlf
+*.md      text eol=crlf
+*.ps1     text eol=crlf
+
+*.dll     binary
+*.pdb     binary
+*.png     binary
