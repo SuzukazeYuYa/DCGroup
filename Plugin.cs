@@ -45,7 +45,6 @@ public sealed class Plugin : IDalamudPlugin
         pluginInterface.UiBuilder.Draw -= window.Draw;
         Services.AddonLifecycle.UnregisterListener(window.OnAddonEvent);
         Services.Commands.RemoveHandler(CommandName);
-        window.RestoreNativeInput();
         window.RestoreNativeList();
     }
 

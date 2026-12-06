@@ -72,9 +72,6 @@ internal sealed unsafe class WorldTravelWindow
     private bool legacyMode;
     private bool legacyModeApplied;
     private string appliedSignature = string.Empty;
-    private string lastDestination = string.Empty;
-    private bool nativeInputDisabled;
-    private int highlightedRow = -1;
 
     internal WorldTravelWindow(Configuration config, IFontAtlas fontAtlas)
     {
@@ -87,7 +84,6 @@ internal sealed unsafe class WorldTravelWindow
     {
         if (type is AddonEvent.PreFinalize or AddonEvent.PreHide)
         {
-            RestoreNativeInput();
             RestoreNativeList();
             if (type == AddonEvent.PreFinalize) ResetState();
             return;
@@ -108,8 +104,6 @@ internal sealed unsafe class WorldTravelWindow
         dumpedForThisOpen = false;
         menuOpen = false;
         appliedSignature = string.Empty;
-        lastDestination = string.Empty;
-        RestoreNativeInput();
         ApplyInitialSelection();
     }
 
@@ -187,17 +181,15 @@ internal sealed unsafe class WorldTravelWindow
         {
             if (config.NativeList)
             {
-                // 列表保持原生：不隐藏、不自绘，只把条目数与文字改成当前分组。
-                // 原生指针操作单独兜住异常，否则某一帧出错会把标题条一起吞掉、看起来就是“点不动”。
+                // 原生列表保持原样（28 行、原生顺序、原生点击），只把不属于当前分组的行置灰。
+                // 这样点击永远走游戏自己的下标，不会传错服；外观、行高、滚动全是原生的。
                 try
                 {
-                    ApplyNativeListFilter(unit);
-                    HandleNativeClicks(unit);
-                    WatchNativeSelection();
+                    ApplyDisabledFilter(unit);
                 }
                 catch (Exception ex)
                 {
-                    Services.Log.Error(ex, "[DCGroup] 原生列表操作失败");
+                    Services.Log.Error(ex, "[DCGroup] 原生列表标记失败");
                 }
 
                 var anchor = HeaderAnchorForNativeList(unit, min);
@@ -206,8 +198,7 @@ internal sealed unsafe class WorldTravelWindow
             }
             else
             {
-                RestoreNativeInput();
-                HideNativeList(list);
+                    HideNativeList(list);
                 DrawDataCenterSelector(min);
                 var unitScale = config.UiScale > 0f ? config.UiScale : 1f;
                 var rowsMin = new Vector2(min.X, headerMin.Y + headerSize.Y + 2 * unitScale);
@@ -261,38 +252,16 @@ internal sealed unsafe class WorldTravelWindow
     /// <summary>插件卸载或窗口关闭时把原生列表放回来。</summary>
     internal void RestoreNativeList()
     {
-        nativeInputDisabled = false;
-        highlightedRow = -1;
-
         if (hiddenNode == null) return;
 
         if (!hiddenNode->IsVisible()) hiddenNode->ToggleVisibility(true);
         hiddenNode = null;
     }
 
-    /// <summary>把 TreeList 的输入还回去（插件卸载、切回自绘、开关窗口时都要做）。</summary>
-    internal void RestoreNativeInput()
-    {
-        if (!nativeInputDisabled) return;
-
-        var unit = (AtkUnitBase*)(nint)Services.GameGui.GetAddonByName(AddonName);
-        if (unit != null)
-        {
-            var node = FindNodeById(unit, 20);
-            var component = node == null ? null : ((AtkComponentNode*)node)->Component;
-            if (component != null && component->GetComponentType() == ComponentType.TreeList)
-                ((AtkComponentTreeList*)component)->SetEnabledState(true);
-        }
-
-        nativeInputDisabled = false;
-        highlightedRow = -1;
-    }
-
     /// <summary>切换列表模式后重置缓存，让下一帧重新套用。</summary>
     internal void Reload()
     {
         appliedSignature = string.Empty;
-        lastDestination = string.Empty;
         RestoreNativeList();
     }
 
@@ -310,16 +279,19 @@ internal sealed unsafe class WorldTravelWindow
     }
 
     /// <summary>
-    /// 大区选择区：画一条“大区：陆行鸟 ▾”的标题条，点一下在下方弹出菜单。
-    /// 形状与交互按游戏右键菜单做（悬停高亮、点选生效、ESC/点列表关闭）。
+    /// 大区选择条：<c>◀ 陆行鸟 ▶</c>，点两端的箭头切换大区，点中间展开完整菜单。
+    /// 交互按游戏右键菜单做（悬停高亮、点选生效、ESC 关闭）。
     /// </summary>
-    private void DrawDataCenterSelector(Vector2 listMin)
+    private void DrawDataCenterSelector(Vector2 anchorMin)
     {
         var unit = config.UiScale > 0f ? config.UiScale : 1f;
         headerSize = new Vector2(Math.Min(config.ComboWidth * unit, 210 * unit), 24 * unit);
         headerMin = new Vector2(
-            listMin.X + config.ComboOffsetX * unit,
-            listMin.Y + config.ComboOffsetY * unit);
+            anchorMin.X + config.ComboOffsetX * unit,
+            anchorMin.Y + config.ComboOffsetY * unit);
+
+        var arrowW = 18 * unit;
+        var midW = Math.Max(headerSize.X - arrowW * 2, 24 * unit);
 
         ImGui.SetNextWindowPos(headerMin);
         ImGui.SetNextWindowSize(headerSize);
@@ -331,29 +303,57 @@ internal sealed unsafe class WorldTravelWindow
         if (ImGui.Begin("###DCGroupHeader", OverlayFlags))
         {
             var hovered = ImGui.IsMouseHoveringRect(headerMin, headerMin + headerSize);
-            var clicked = ImGui.InvisibleButton("##header", headerSize);
-            var draw = ImGui.GetWindowDrawList();
 
+            ImGui.SetCursorScreenPos(headerMin);
+            var prev = ImGui.InvisibleButton("##prev", new Vector2(arrowW, headerSize.Y));
+
+            ImGui.SetCursorScreenPos(new Vector2(headerMin.X + headerSize.X - arrowW, headerMin.Y));
+            var next = ImGui.InvisibleButton("##next", new Vector2(arrowW, headerSize.Y));
+
+            ImGui.SetCursorScreenPos(new Vector2(headerMin.X + arrowW, headerMin.Y));
+            var clicked = ImGui.InvisibleButton("##label", new Vector2(midW, headerSize.Y));
+
+            var draw = ImGui.GetWindowDrawList();
             draw.AddRectFilled(headerMin, headerMin + headerSize,
                 ImGui.ColorConvertFloat4ToU32(hovered || menuOpen ? RowFillHover : RowFill));
             draw.AddRect(headerMin, headerMin + headerSize, ImGui.ColorConvertFloat4ToU32(RowBorder));
 
-            var label = $"大区：{CurrentDataCenterName()}";
+            var label = CurrentDataCenterName();
             var textSize = ImGui.CalcTextSize(label);
-            draw.AddText(new Vector2(headerMin.X + 8 * unit, headerMin.Y + (headerSize.Y - textSize.Y) * 0.5f),
+            var textX = headerMin.X + arrowW + (midW - textSize.X) * 0.5f;
+            draw.AddText(new Vector2(textX, headerMin.Y + (headerSize.Y - textSize.Y) * 0.5f),
                 ImGui.ColorConvertFloat4ToU32(RowText), label);
 
-            // 右下角的小三角，提示可展开。
-            var cx = headerMin.X + headerSize.X - 12 * unit;
             var cy = headerMin.Y + headerSize.Y * 0.5f;
-            draw.AddTriangleFilled(new Vector2(cx - 4 * unit, cy - 2 * unit), new Vector2(cx + 4 * unit, cy - 2 * unit),
-                new Vector2(cx, cy + 3 * unit), ImGui.ColorConvertFloat4ToU32(RowText));
+            var leftCx = headerMin.X + arrowW * 0.5f;
+            var rightCx = headerMin.X + headerSize.X - arrowW * 0.5f;
+            var color = ImGui.ColorConvertFloat4ToU32(RowText);
+            draw.AddTriangleFilled(new Vector2(leftCx + 3 * unit, cy - 5 * unit),
+                new Vector2(leftCx + 3 * unit, cy + 5 * unit), new Vector2(leftCx - 4 * unit, cy), color);
+            draw.AddTriangleFilled(new Vector2(rightCx - 3 * unit, cy - 5 * unit),
+                new Vector2(rightCx - 3 * unit, cy + 5 * unit), new Vector2(rightCx + 4 * unit, cy), color);
 
-            if (clicked) menuOpen = !menuOpen;
+            if (prev) CycleDataCenter(-1);
+            else if (next) CycleDataCenter(1);
+            else if (clicked) menuOpen = !menuOpen;
         }
 
         ImGui.End();
         ImGui.PopStyleVar(3);
+    }
+
+    /// <summary>按顺序切换大区：全部 → 莫古力 → 陆行鸟 → 猫小胖 → 豆豆柴 → 全部。</summary>
+    private void CycleDataCenter(int direction)
+    {
+        var ids = new List<uint> { 0 };
+        ids.AddRange(WorldData.Groups.Select(g => g.DataCenterId));
+
+        var index = ids.IndexOf(config.SelectedDataCenter);
+        if (index < 0) index = 0;
+
+        index = (index + direction + ids.Count) % ids.Count;
+        SelectDataCenter(ids[index]);
+        appliedSignature = string.Empty;
     }
 
     /// <summary>
@@ -572,96 +572,41 @@ internal sealed unsafe class WorldTravelWindow
     }
 
     /// <summary>
-    /// 原生列表筛选：不改可见性、不画一行，只把 TreeList 的条目数与每行文字换成当前分组。
-    /// 这样行高、悬停、选中、滚动全是游戏的，插件只提供数据。
+    /// 原生列表筛选（置灰式）：列表本身一行不改——条数、顺序、行高、点击全归游戏，
+    /// 只对不属于当前分组的行调 <c>SetItemDisabledState</c> 置灰，点不动也就传不过去。
     /// </summary>
     /// <remarks>
-    /// 注意：<c>AtkComponentTreeList</c> 是**内嵌** <c>AtkComponentList</c>，不是继承，
-    /// 所以取 <c>ListLength/ItemHeight/NumVisibleRows</c> 必须走 <c>GetComponentListById</c>，
-    /// 不能把 TreeList 指针强转成 List（会读到父结构里的无关字段）。
+    /// 为什么不用 <c>SetItemCount</c> 真删条目：实测它只改 <c>ListLength</c>（28→7），
+    /// 渲染仍走控件自己的条目数组，且会把 <c>ItemHeight</c> 弄成 1，整页行全部塌陷；
+    /// 同时原生点击按下标取服，删条目后点击会落到别的服。置灰是唯一不破坏原生状态的做法。
     /// </remarks>
-    private void ApplyNativeListFilter(AtkUnitBase* unit)
+    private void ApplyDisabledFilter(AtkUnitBase* unit)
     {
         var node = FindNodeById(unit, 20);
         var component = node == null ? null : ((AtkComponentNode*)node)->Component;
         if (component == null || component->GetComponentType() != ComponentType.TreeList) return;
 
         var tree = (AtkComponentTreeList*)component;
-        var list = unit->GetComponentListById(20);
-        var names = CurrentWorldNames();
-        if (names.Length == 0) return;
+        var entries = WorldTranslate.ReadAll();
+        if (!WorldTranslate.TryGetWorldRange(entries, 28, out var start, out var last)) return;
 
-        if (node->IsVisible() == false) node->ToggleVisibility(true);
+        var group = WorldData.FindGroup(config.SelectedDataCenter);
+        var rows = last - start + 1;
+        if (rows <= 0) return;
 
-        // 原生 addon 每次刷新都会按 AtkValues 重建条目，所以要每帧核对，被改回去就再写一遍。
-        var current = tree->GetItemCount();
-        if (current == names.Length && appliedSignature == SignatureOf(names)) return;
+        var signature = $"{(group == null ? 0 : group.DataCenterId)}|{rows}";
+        var force = signature != appliedSignature;
+        appliedSignature = signature;
 
-        tree->SetItemCount((short)names.Length);
-        for (var i = 0; i < names.Length; i++) tree->SetItemLabel(i, names[i]);
-
-        tree->UpdateListItems();
-        tree->RecalculateVisibleItems(false);
-        tree->ScrollToItem(0);
-
-        appliedSignature = SignatureOf(names);
-        var itemHeight = list == null ? -1 : list->ItemHeight;
-        Services.Log.Information($"[DCGroup] 原生列表 {current}→{tree->GetItemCount()} 条" +
-                                 $"（期望 {names.Length}，ListLength={(list == null ? -1 : list->ListLength)}，" +
-                                 $"ItemHeight={itemHeight}，rows={(list == null ? -1 : list->NumVisibleRows)}）");
-        Services.Chat.Print($"[DCGroup] 列表 {current}→{tree->GetItemCount()} 条" +
-                            $"（ListLength={(list == null ? -1 : list->ListLength)}，行高={itemHeight}）");
-    }
-
-    private static string SignatureOf(string[] names) => $"{names.Length}|{string.Join(",", names)}";
-
-    /// <summary>
-    /// 点击接管：关掉 TreeList 自己的输入，避免游戏按它 28 台的老下标写错目标；
-    /// 鼠标位置换算成行号后由插件发原生回调（<c>FireCallback</c>，走的还是游戏自己的点击流程），
-    /// 悬停高亮用 <c>SetItemHighlightedState</c> 补，外观仍是原生。
-    /// </summary>
-    private void HandleNativeClicks(AtkUnitBase* unit)
-    {
-        var node = FindNodeById(unit, 20);
-        var component = node == null ? null : ((AtkComponentNode*)node)->Component;
-        if (component == null || component->GetComponentType() != ComponentType.TreeList) return;
-
-        var list = unit->GetComponentListById(20);
-        if (list == null) return;
-
-        var tree = (AtkComponentTreeList*)component;
-        if (!nativeInputDisabled)
+        for (var i = 0; i < rows; i++)
         {
-            tree->SetEnabledState(false);
-            nativeInputDisabled = true;
+            var name = entries[start + i];
+            var worldId = name.Length > 0 && WorldData.TryGetId(name, out var id) ? id : 0;
+            var disabled = group != null && worldId != 0 && !group.WorldIds.Contains(worldId);
+
+            if (!force && tree->GetItemDisabledState(i) == disabled) continue;
+            tree->SetItemDisabledState(i, disabled);
         }
-
-        var scaleY = node->ScaleY <= 0 ? 1f : node->ScaleY;
-        var itemHeight = list->ItemHeight * scaleY;
-        if (itemHeight <= 1f) return;
-
-        var names = CurrentWorldNames();
-        var mouse = ImGui.GetMousePos();
-        var left = node->ScreenX;
-        var top = node->ScreenY;
-        var right = left + node->GetWidth() * (node->ScaleX <= 0 ? 1f : node->ScaleX);
-        var bottom = top + node->GetHeight() * (node->ScaleY <= 0 ? 1f : node->ScaleY);
-
-        var inside = mouse.X >= left && mouse.X <= right && mouse.Y >= top && mouse.Y <= bottom;
-        var row = inside ? (int)((mouse.Y - top) / itemHeight) : -1;
-        if (row >= names.Length) row = -1;
-
-        if (row != highlightedRow)
-        {
-            if (highlightedRow >= 0) tree->SetItemHighlightedState(highlightedRow, false, true);
-            if (row >= 0) tree->SetItemHighlightedState(row, true, false);
-            highlightedRow = row;
-        }
-
-        if (row < 0 || !inside || ImGui.GetIO().WantCaptureMouse) return;
-        if (!ImGui.IsMouseClicked(ImGuiMouseButton.Left)) return;
-
-        SelectWorld(names[row]);
     }
 
     /// <summary>按服务器名发原生点击回调（下标由数组布局换算，已实测可用）。</summary>
@@ -703,59 +648,6 @@ internal sealed unsafe class WorldTravelWindow
             return [];
 
         return entries[start..(last + 1)].Where(x => x.Length > 0).ToArray();
-    }
-
-    /// <summary>
-    /// 原生点击兜底：游戏按它自己的下标写目标服，可能和我们显示的行对不上。
-    /// 一旦发现 agent 目标变了、且这个目标在数组里的行号对应的应该是别的服，就取消并改发正确下标。
-    /// </summary>
-    private void WatchNativeSelection()
-    {
-        var agent = AgentWorldTravel.Instance();
-        if (agent == null) return;
-
-        var destination = agent->DestinationWorldName.ToString();
-        if (destination == lastDestination) return;
-        lastDestination = destination;
-
-        if (destination.Length == 0 || pendingWorld != 0) return;
-
-        var entries = WorldTranslate.ReadAll();
-        if (!WorldTranslate.TryGetWorldRange(entries, 28, out var start, out var last)) return;
-
-        var row = Array.IndexOf(entries, destination, start, last - start + 1);
-        if (row < 0) return;
-
-        var names = CurrentWorldNames();
-        var rowOffset = row - start;
-        if (rowOffset >= names.Length)
-        {
-            // 点到了超出本分组条数的空行：游戏按 28 台的老下标写了个别的服，直接取消。
-            WorldTranslate.CancelYesNo();
-            Services.Chat.Print($"[DCGroup] 该行不属于当前分组（第 {rowOffset + 1} 行 > {names.Length} 台），已取消");
-            return;
-        }
-
-        if (names[rowOffset] == destination) return;
-
-        // 行号 rowOffset 上显示的是 names[rowOffset]，游戏却写成了别的服 → 改发正确下标。
-        var worldId = WorldData.TryGetId(names[rowOffset], out var id) ? id : 0;
-        if (worldId == 0) return;
-
-        Services.Log.Warning($"[DCGroup] 原生点击落到 '{destination}'，行 {rowOffset} 应为 '{names[rowOffset]}'，改发正确下标");
-        WorldTranslate.CancelYesNo();
-
-        var unit = (AtkUnitBase*)(nint)Services.GameGui.GetAddonByName(AddonName);
-        if (unit == null || !unit->IsVisible) return;
-
-        if (WorldTranslate.TryGetSelectIndex(entries, names[rowOffset], 28, out var selectIndex))
-        {
-            pendingWorld = worldId;
-            pendingName = names[rowOffset];
-            pendingCandidates = [selectIndex];
-            pendingStep = 0;
-            FireAttempt(unit);
-        }
     }
 
     /// <summary>探针：开关隐藏分支（节点 2 里的原生大区下拉 + 老布局列表）。</summary>
