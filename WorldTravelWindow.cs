@@ -77,6 +77,7 @@ internal sealed unsafe class WorldTravelWindow
     /// <summary>探针开关：显示隐藏分支（节点 2）里的原生大区下拉，隐藏当前 TreeList。</summary>
     private bool legacyMode;
     private bool legacyModeApplied;
+    private bool modalOpen;
     private string appliedSignature = string.Empty;
 
     internal WorldTravelWindow(Configuration config, IFontAtlas fontAtlas)
@@ -181,6 +182,11 @@ internal sealed unsafe class WorldTravelWindow
 
         var (min, size) = MeasureList(unit, list);
         if (size.X < 8 || size.Y < 8) return;
+
+        // 确认框（SelectYesno）是模态的：只要开着，标题条与所有服务器行都不再响应点击，
+        // 否则会出现“确认框还在、背景条目却能点”的情况。
+        modalOpen = ConfirmationOpen();
+        if (modalOpen) menuOpen = false;
 
         // 游戏字体只有在开了配置项、且字号与 ImGui 缩放匹配时才清晰，默认用 ImGui 自带字体避免发糊。
         var fontScope = config.UseGameFont && gameFont.Available ? gameFont.Push() : null;
@@ -341,9 +347,12 @@ internal sealed unsafe class WorldTravelWindow
             draw.AddTriangleFilled(new Vector2(rightCx - 3 * unit, cy - 5 * unit),
                 new Vector2(rightCx - 3 * unit, cy + 5 * unit), new Vector2(rightCx + 4 * unit, cy), color);
 
-            if (prev) CycleDataCenter(-1);
-            else if (next) CycleDataCenter(1);
-            else if (clicked) menuOpen = !menuOpen;
+            if (!modalOpen)
+            {
+                if (prev) CycleDataCenter(-1);
+                else if (next) CycleDataCenter(1);
+                else if (clicked) menuOpen = !menuOpen;
+            }
         }
 
         ImGui.End();
@@ -428,6 +437,13 @@ internal sealed unsafe class WorldTravelWindow
         var inHeader = mouse.X >= headerMin.X && mouse.X <= headerMin.X + headerSize.X &&
                        mouse.Y >= headerMin.Y && mouse.Y <= headerMin.Y + headerSize.Y;
         if (!inHeader) menuOpen = false;
+    }
+
+    /// <summary>原生确认框是否开着（它的存在本身就代表一次待确认的传送）。</summary>
+    private static bool ConfirmationOpen()
+    {
+        var yesNo = (AtkUnitBase*)(nint)Services.GameGui.GetAddonByName("SelectYesno");
+        return yesNo != null && yesNo->IsVisible;
     }
 
     private string CurrentDataCenterName() =>
@@ -526,7 +542,7 @@ internal sealed unsafe class WorldTravelWindow
         draw.AddText(new Vector2(min.X + (width - textSize.X) * 0.5f, min.Y + (rowH - textSize.Y) * 0.5f),
             ImGui.ColorConvertFloat4ToU32(isCurrent ? RowTextDim : RowText), name);
 
-        if (clicked && !isCurrent)
+        if (clicked && !isCurrent && !modalOpen)
         {
             menuOpen = false;
             ClickWorld(worldId);
