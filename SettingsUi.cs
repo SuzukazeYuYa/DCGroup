@@ -33,6 +33,23 @@ internal sealed class SettingsUi
 
         var changed = false;
 
+        ImGui.TextUnformatted("启用功能（两个可以只开一个）");
+        var worldTravel = config.EnableWorldTravel;
+        if (ImGui.Checkbox("游戏内跨大区（跨界传送窗口）", ref worldTravel))
+        {
+            config.EnableWorldTravel = worldTravel;
+            changed = true;
+        }
+
+        var charaSelect = config.EnableCharaSelect;
+        if (ImGui.Checkbox("角色列表（选择服务器窗口）", ref charaSelect))
+        {
+            config.EnableCharaSelect = charaSelect;
+            changed = true;
+        }
+
+        ImGui.Separator();
+
         // 属性不能直接 ref，先取到局部变量，改完再写回。
         var rowHeight = config.RowHeight;
         ImGui.SetNextItemWidth(180);
@@ -103,6 +120,8 @@ internal sealed class SettingsUi
             config.UseGameFont = false;
             config.ReturnOffsetX = 0f;
             config.ReturnOffsetY = 0f;
+            config.EnableWorldTravel = true;
+            config.EnableCharaSelect = true;
             changed = true;
         }
 

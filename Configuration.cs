@@ -60,6 +60,12 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>「返回」按钮的垂直微调（UI 单位）。</summary>
     public float ReturnOffsetY { get; set; }
 
+    /// <summary>总开关：游戏内「跨界传送」窗口（<c>WorldTravelSelect</c>）的大区筛选。</summary>
+    public bool EnableWorldTravel { get; set; } = true;
+
+    /// <summary>总开关：角色选择界面「选择服务器」窗口（<c>CharaSelectWorldServer</c>）的大区筛选。</summary>
+    public bool EnableCharaSelect { get; set; } = true;
+
     [JsonIgnore] private IDalamudPluginInterface PluginInterface { get; set; } = null!;
 
     public void Initialize(IDalamudPluginInterface pluginInterface) => PluginInterface = pluginInterface;

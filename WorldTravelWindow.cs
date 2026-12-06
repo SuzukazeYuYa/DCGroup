@@ -162,6 +162,13 @@ internal sealed unsafe class WorldTravelWindow
     /// <summary>每帧：隐藏原生列表，在原位绘制所选大区的服务器。</summary>
     internal void Draw()
     {
+        // 总开关关闭时什么都不做，并把可能藏起来的原生列表放回去。
+        if (!config.EnableWorldTravel)
+        {
+            RestoreNativeList();
+            return;
+        }
+
         var unit = (AtkUnitBase*)(nint)Services.GameGui.GetAddonByName(AddonName);
         if (unit == null || !unit->IsVisible || unit->RootNode == null) return;
 

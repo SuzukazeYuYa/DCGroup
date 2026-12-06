@@ -51,6 +51,15 @@ public sealed class Plugin : IDalamudPlugin
             Config.Save();
         }
 
+        // v4 → v5：新增两个功能总开关（游戏内跨大区 / 角色列表），老配置默认都开启以保持原有行为。
+        if (Config.Version < 5)
+        {
+            Config.EnableWorldTravel = true;
+            Config.EnableCharaSelect = true;
+            Config.Version = 5;
+            Config.Save();
+        }
+
         window = new WorldTravelWindow(Config, pluginInterface.UiBuilder.FontAtlas);
         settings = new SettingsUi(Config);
 
@@ -67,6 +76,7 @@ public sealed class Plugin : IDalamudPlugin
 
         pluginInterface.UiBuilder.Draw += window.Draw;
         pluginInterface.UiBuilder.Draw += settings.Draw;
+        pluginInterface.UiBuilder.Draw += CharaSelectProbe.Tick;
 
         // 卫月插件列表里的「设置」与「打开」按钮：都指向同一个设置窗口，避免开发警告。
         pluginInterface.UiBuilder.OpenConfigUi += settings.Toggle;
@@ -79,6 +89,7 @@ public sealed class Plugin : IDalamudPlugin
     {
         pluginInterface.UiBuilder.Draw -= window.Draw;
         pluginInterface.UiBuilder.Draw -= settings.Draw;
+        pluginInterface.UiBuilder.Draw -= CharaSelectProbe.Tick;
         pluginInterface.UiBuilder.OpenConfigUi -= settings.Toggle;
         pluginInterface.UiBuilder.OpenMainUi -= settings.Toggle;
         Services.AddonLifecycle.UnregisterListener(window.OnAddonEvent);
