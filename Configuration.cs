@@ -48,6 +48,12 @@ public sealed class Configuration : IPluginConfiguration
     /// </summary>
     public bool FilterNativeList { get; set; }
 
+    /// <summary>
+    /// true = 用游戏字体（Axis）绘制；默认 false 用 ImGui 自带字体——
+    /// 游戏字体句柄按像素设字号，在 ImGui 缩放 1.167 下会被放大采样，看起来发糊。
+    /// </summary>
+    public bool UseGameFont { get; set; }
+
     [JsonIgnore] private IDalamudPluginInterface PluginInterface { get; set; } = null!;
 
     public void Initialize(IDalamudPluginInterface pluginInterface) => PluginInterface = pluginInterface;

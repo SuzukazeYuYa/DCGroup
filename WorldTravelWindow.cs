@@ -40,15 +40,18 @@ internal sealed unsafe class WorldTravelWindow
     /// <summary>原生列表组件的候选节点 ID：20 为当前布局的服务器列表，7 为带大区下拉的历史布局。</summary>
     private static readonly uint[] ListNodeCandidates = [20u, 7u];
 
-    // 取自原界面的近似配色：列表底是偏蓝的深灰，行分隔线很淡，悬停是整行提亮一档。
-    private static readonly Vector4 PanelFill = new(0.075f, 0.082f, 0.114f, 0.96f);
+    // 行与底板全部透明，直接透出游戏窗口自身的背景；只有悬停/当前服有一层很淡的提亮。
     private static readonly Vector4 RowFill = new(0f, 0f, 0f, 0f);
-    private static readonly Vector4 RowFillHover = new(0.32f, 0.31f, 0.40f, 0.55f);
-    private static readonly Vector4 RowFillCurrent = new(0.18f, 0.20f, 0.28f, 0.55f);
-    private static readonly Vector4 RowBorder = new(0.38f, 0.39f, 0.46f, 0.45f);
+    private static readonly Vector4 RowFillHover = new(1f, 1f, 1f, 0.08f);
+    private static readonly Vector4 RowFillCurrent = new(1f, 1f, 1f, 0.05f);
+    private static readonly Vector4 RowBorder = new(1f, 1f, 1f, 0.10f);
     private static readonly Vector4 RowText = new(0.905f, 0.898f, 0.878f, 1f);
-    private static readonly Vector4 RowTextDim = new(0.55f, 0.55f, 0.60f, 1f);
+    private static readonly Vector4 RowTextDim = new(0.58f, 0.58f, 0.62f, 1f);
     private static readonly Vector4 HeaderText = new(0.86f, 0.74f, 0.50f, 1f);
+    private static readonly Vector4 BarFill = new(0.06f, 0.06f, 0.08f, 0.72f);
+    private static readonly Vector4 BarFillHover = new(0.10f, 0.10f, 0.13f, 0.86f);
+    private static readonly Vector4 MenuFill = new(0.06f, 0.06f, 0.08f, 0.80f);
+    private static readonly Vector4 MenuItemHover = new(1f, 1f, 1f, 0.12f);
 
     private readonly Configuration config;
     private readonly IFontHandle gameFont;
@@ -179,7 +182,8 @@ internal sealed unsafe class WorldTravelWindow
         var (min, size) = MeasureList(unit, list);
         if (size.X < 8 || size.Y < 8) return;
 
-        var fontScope = gameFont.Available ? gameFont.Push() : null;
+        // 游戏字体只有在开了配置项、且字号与 ImGui 缩放匹配时才清晰，默认用 ImGui 自带字体避免发糊。
+        var fontScope = config.UseGameFont && gameFont.Available ? gameFont.Push() : null;
         try
         {
             if (config.NativeList && config.FilterNativeList)
@@ -319,7 +323,7 @@ internal sealed unsafe class WorldTravelWindow
 
             var draw = ImGui.GetWindowDrawList();
             draw.AddRectFilled(headerMin, headerMin + headerSize,
-                ImGui.ColorConvertFloat4ToU32(hovered || menuOpen ? RowFillHover : RowFill));
+                ImGui.ColorConvertFloat4ToU32(hovered || menuOpen ? BarFillHover : BarFill));
             draw.AddRect(headerMin, headerMin + headerSize, ImGui.ColorConvertFloat4ToU32(RowBorder));
 
             var label = CurrentDataCenterName();
@@ -384,7 +388,7 @@ internal sealed unsafe class WorldTravelWindow
         var menuMax = menuMin + menuSize;
 
         var draw = ImGui.GetForegroundDrawList();
-        draw.AddRectFilled(menuMin, menuMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.06f, 0.06f, 0.08f, 0.97f)));
+        draw.AddRectFilled(menuMin, menuMax, ImGui.ColorConvertFloat4ToU32(MenuFill));
         draw.AddRect(menuMin, menuMax, ImGui.ColorConvertFloat4ToU32(RowBorder));
 
         var mouse = ImGui.GetMousePos();
@@ -402,7 +406,7 @@ internal sealed unsafe class WorldTravelWindow
             var itemMin = new Vector2(menuMin.X + 2 * unit, menuMin.Y + 2 * unit + i * itemHeight);
             var itemMax = new Vector2(menuMax.X - 2 * unit, itemMin.Y + itemHeight);
             if (i == hoveredIndex)
-                draw.AddRectFilled(itemMin, itemMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.24f, 0.22f, 0.30f, 1f)));
+                draw.AddRectFilled(itemMin, itemMax, ImGui.ColorConvertFloat4ToU32(MenuItemHover));
 
             var selected = config.SelectedDataCenter == (i == 0 ? 0 : WorldData.Groups[i - 1].DataCenterId);
             var textSize = ImGui.CalcTextSize(labels[i]);
@@ -416,6 +420,7 @@ internal sealed unsafe class WorldTravelWindow
         if (hoveredIndex >= 0)
         {
             SelectDataCenter(hoveredIndex == 0 ? 0u : WorldData.Groups[hoveredIndex - 1].DataCenterId);
+            menuOpen = false;
             return;
         }
 
@@ -450,10 +455,6 @@ internal sealed unsafe class WorldTravelWindow
         }
 
         ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
-
-        // 原生列表被隐藏后这块是空的：先铺一层同色底板，再画行，视觉上才像一个列表容器。
-        ImGui.GetWindowDrawList().AddRectFilled(listMin, listMax,
-            ImGui.ColorConvertFloat4ToU32(PanelFill));
 
         if (ImGui.BeginChild("##scroll", new Vector2(0, 0))) DrawRowList();
         ImGui.EndChild();

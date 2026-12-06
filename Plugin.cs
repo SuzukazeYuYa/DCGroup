@@ -87,6 +87,12 @@ public sealed class Plugin : IDalamudPlugin
                 Services.Chat.Print($"[DCGroup] 列表模式 = {(Config.NativeList ? "原生置灰（实验，可能崩）" : "插件自绘（稳定）")}");
                 break;
 
+            case "font" when args.Length > 1 && (args[1] is "game" or "default"):
+                Config.UseGameFont = args[1] == "game";
+                Config.Save();
+                Services.Chat.Print($"[DCGroup] 字体 = {(Config.UseGameFont ? "游戏 Axis" : "ImGui 默认")}");
+                break;
+
             case "legacy":
                 Services.Chat.Print($"[DCGroup] {window.ToggleLegacy()}");
                 break;
