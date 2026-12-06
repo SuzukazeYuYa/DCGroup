@@ -461,7 +461,9 @@ internal sealed unsafe class CharaSelectWindow
             var rowMin = new Vector2(contentMin.X, rowTop);
             var rowMax = new Vector2(contentMin.X + contentSize.X, rowTop + rowH);
 
-            if (inRows && mouse.Y >= rowMin.Y && mouse.Y < rowMax.Y) hoverIndex = start + i;
+            // 角色数为 0 的行没有任何交互：既不高亮，也不参与悬停切换（与原版一致）。
+            if (inRows && row.CharacterCount > 0 && mouse.Y >= rowMin.Y && mouse.Y < rowMax.Y)
+                hoverIndex = start + i;
 
             if (row.WorldId == currentWorld)
                 draw.AddRectFilled(rowMin, rowMax, ImGui.ColorConvertFloat4ToU32(RowCurrent));
@@ -534,6 +536,9 @@ internal sealed unsafe class CharaSelectWindow
 
         hoverFrames++;
         if (hoverFrames != HoverDwellFrames) return;
+
+        // 0 角色的行悬停也不切换：鼠标停在这种行上等于没停。
+        if (row.CharacterCount == 0) return;
         if (row.WorldId == currentWorld || pendingWorldId != 0 || menuOpen) return;
 
         RequestSelect(unit, row, closeOnApply: false);
