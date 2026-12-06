@@ -73,6 +73,8 @@ internal sealed unsafe class WorldTravelWindow
     private bool legacyModeApplied;
     private string appliedSignature = string.Empty;
     private string lastDestination = string.Empty;
+    private bool nativeInputDisabled;
+    private int highlightedRow = -1;
 
     internal WorldTravelWindow(Configuration config, IFontAtlas fontAtlas)
     {
@@ -85,6 +87,7 @@ internal sealed unsafe class WorldTravelWindow
     {
         if (type is AddonEvent.PreFinalize or AddonEvent.PreHide)
         {
+            RestoreNativeInput();
             RestoreNativeList();
             if (type == AddonEvent.PreFinalize) ResetState();
             return;
@@ -106,6 +109,7 @@ internal sealed unsafe class WorldTravelWindow
         menuOpen = false;
         appliedSignature = string.Empty;
         lastDestination = string.Empty;
+        RestoreNativeInput();
         ApplyInitialSelection();
     }
 
@@ -185,6 +189,7 @@ internal sealed unsafe class WorldTravelWindow
             {
                 // 列表保持原生：不隐藏、不自绘，只把条目数与文字改成当前分组。
                 ApplyNativeListFilter(unit);
+                HandleNativeClicks(unit);
                 WatchNativeSelection();
 
                 // 原生列表铺满整个区域，标题条只能放到「服务器列表」标签右边的空白处。
@@ -193,6 +198,7 @@ internal sealed unsafe class WorldTravelWindow
             }
             else
             {
+                RestoreNativeInput();
                 HideNativeList(list);
                 DrawDataCenterSelector(min);
                 var unitScale = config.UiScale > 0f ? config.UiScale : 1f;
@@ -247,10 +253,31 @@ internal sealed unsafe class WorldTravelWindow
     /// <summary>插件卸载或窗口关闭时把原生列表放回来。</summary>
     internal void RestoreNativeList()
     {
+        nativeInputDisabled = false;
+        highlightedRow = -1;
+
         if (hiddenNode == null) return;
 
         if (!hiddenNode->IsVisible()) hiddenNode->ToggleVisibility(true);
         hiddenNode = null;
+    }
+
+    /// <summary>把 TreeList 的输入还回去（插件卸载、切回自绘、开关窗口时都要做）。</summary>
+    internal void RestoreNativeInput()
+    {
+        if (!nativeInputDisabled) return;
+
+        var unit = (AtkUnitBase*)(nint)Services.GameGui.GetAddonByName(AddonName);
+        if (unit != null)
+        {
+            var node = FindNodeById(unit, 20);
+            var component = node == null ? null : ((AtkComponentNode*)node)->Component;
+            if (component != null && component->GetComponentType() == ComponentType.TreeList)
+                ((AtkComponentTreeList*)component)->SetEnabledState(true);
+        }
+
+        nativeInputDisabled = false;
+        highlightedRow = -1;
     }
 
     /// <summary>切换列表模式后重置缓存，让下一帧重新套用。</summary>
@@ -486,32 +513,7 @@ internal sealed unsafe class WorldTravelWindow
     /// 点击某台服务器：给原生窗口发「选中第 N 项」的回调，由原生完成设目标与弹确认框。
     /// 回调下标先用 <see cref="AgentWorldTravel.DestinationWorldName"/> 校验，避免传错服。
     /// </summary>
-    private void ClickWorld(uint worldId)
-    {
-        var unit = (AtkUnitBase*)(nint)Services.GameGui.GetAddonByName(AddonName);
-        if (unit == null || !unit->IsVisible)
-        {
-            Services.Chat.Print("[DCGroup] 跨界传送窗口已关闭，无法发起传送");
-            return;
-        }
-
-        var name = WorldData.GetName(worldId);
-        var entries = WorldTranslate.ReadAll();
-        var listLength = list != null ? (int)list->ListLength : 0;
-
-        if (!WorldTranslate.TryGetSelectIndex(entries, name, listLength, out var selectIndex))
-        {
-            Services.Chat.Print($"[DCGroup] 原生列表里找不到 {name}，请开窗后执行 /dcgroup dump");
-            return;
-        }
-
-        pendingWorld = worldId;
-        pendingName = name;
-        // 主候选是按数组布局算出来的下标，另两个是容错（±1）。
-        pendingCandidates = [selectIndex, selectIndex - 1, selectIndex + 1];
-        pendingStep = 0;
-        FireAttempt(unit);
-    }
+    private void ClickWorld(uint worldId) => SelectWorld(WorldData.GetName(worldId));
 
     private void FireAttempt(AtkUnitBase* unit)
     {
@@ -596,6 +598,80 @@ internal sealed unsafe class WorldTravelWindow
     }
 
     private static string SignatureOf(string[] names) => $"{names.Length}|{string.Join(",", names)}";
+
+    /// <summary>
+    /// 点击接管：关掉 TreeList 自己的输入，避免游戏按它 28 台的老下标写错目标；
+    /// 鼠标位置换算成行号后由插件发原生回调（<c>FireCallback</c>，走的还是游戏自己的点击流程），
+    /// 悬停高亮用 <c>SetItemHighlightedState</c> 补，外观仍是原生。
+    /// </summary>
+    private void HandleNativeClicks(AtkUnitBase* unit)
+    {
+        var node = FindNodeById(unit, 20);
+        var component = node == null ? null : ((AtkComponentNode*)node)->Component;
+        if (component == null || component->GetComponentType() != ComponentType.TreeList) return;
+
+        var tree = (AtkComponentTreeList*)component;
+        if (!nativeInputDisabled)
+        {
+            tree->SetEnabledState(false);
+            nativeInputDisabled = true;
+        }
+
+        var list = (AtkComponentList*)component;
+        var itemHeight = list->ItemHeight * (node->ScaleY <= 0 ? 1f : node->ScaleY);
+        if (itemHeight <= 1f) return;
+
+        var names = CurrentWorldNames();
+        var mouse = ImGui.GetMousePos();
+        var left = node->ScreenX;
+        var top = node->ScreenY;
+        var right = left + node->GetWidth() * (node->ScaleX <= 0 ? 1f : node->ScaleX);
+        var bottom = top + node->GetHeight() * (node->ScaleY <= 0 ? 1f : node->ScaleY);
+
+        var inside = mouse.X >= left && mouse.X <= right && mouse.Y >= top && mouse.Y <= bottom;
+        var row = inside ? (int)((mouse.Y - top) / itemHeight) : -1;
+        if (row >= names.Length) row = -1;
+
+        if (row != highlightedRow)
+        {
+            if (highlightedRow >= 0) tree->SetItemHighlightedState(highlightedRow, false, true);
+            if (row >= 0) tree->SetItemHighlightedState(row, true, false);
+            highlightedRow = row;
+        }
+
+        if (row < 0 || !inside || ImGui.GetIO().WantCaptureMouse) return;
+        if (!ImGui.IsMouseClicked(ImGuiMouseButton.Left)) return;
+
+        SelectWorld(names[row]);
+    }
+
+    /// <summary>按服务器名发原生点击回调（下标由数组布局换算，已实测可用）。</summary>
+    private void SelectWorld(string worldName)
+    {
+        var unit = (AtkUnitBase*)(nint)Services.GameGui.GetAddonByName(AddonName);
+        if (unit == null || !unit->IsVisible)
+        {
+            Services.Chat.Print("[DCGroup] 跨界传送窗口已关闭，无法发起传送");
+            return;
+        }
+
+        var entries = WorldTranslate.ReadAll();
+        var list = unit->GetComponentListById(20);
+        var listLength = list != null ? (int)list->ListLength : 0;
+
+        if (!WorldTranslate.TryGetSelectIndex(entries, worldName, listLength, out var selectIndex))
+        {
+            Services.Chat.Print($"[DCGroup] 原生列表里找不到 {worldName}，请执行 /dcgroup dump");
+            return;
+        }
+
+        var worldId = WorldData.TryGetId(worldName, out var id) ? id : 0;
+        pendingWorld = worldId;
+        pendingName = worldName;
+        pendingCandidates = [selectIndex, selectIndex - 1, selectIndex + 1];
+        pendingStep = 0;
+        FireAttempt(unit);
+    }
 
     /// <summary>当前分组要显示的服务器名；「全部大区」时退回数组里的 28 台原名。</summary>
     private string[] CurrentWorldNames()
