@@ -291,6 +291,9 @@ internal sealed unsafe class WorldTravelWindow
         menuOpen = false;
         appliedSignature = string.Empty;
 
+        // 重新打开窗口时玩家可能已经改过游戏 UI 缩放，缩放比要重解。
+        scaleResolvedFor = 0;
+
         // 图标贴图属于这一份 addon 的 ULD，窗口重建后旧指针不能再用。
         iconResolved = false;
         pinIconReady = false;
@@ -374,10 +377,15 @@ internal sealed unsafe class WorldTravelWindow
 
         // 缩放比每个窗口只解一次（同一个窗口开着时不会中途改 UI 缩放）。
         // 必须在 MeasureList 之前解：列表尺寸要用它把本地尺寸换算成屏幕像素。
+        // 首帧节点还没排版（ScreenX/Y 全 0）时解不出有效比值，先留到下一帧再解。
         if (scaleResolvedFor != (nint)unit)
         {
-            uiScale = ResolveScale(unit, list);
-            scaleResolvedFor = (nint)unit;
+            var owner = (AtkResNode*)list->OwnerNode;
+            if (owner != null && (owner->ScreenX != 0 || owner->ScreenY != 0))
+            {
+                uiScale = ResolveScale(unit, list);
+                scaleResolvedFor = (nint)unit;
+            }
         }
 
         var (min, size) = MeasureList(unit, list);
