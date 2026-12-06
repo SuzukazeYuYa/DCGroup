@@ -53,10 +53,6 @@ internal sealed unsafe class WorldTravelWindow
     private int pendingStep;
     private int pendingWaitFrames;
 
-    private long verifyAt;
-    private int verifyStart;
-    private int verifyCount;
-
     internal WorldTravelWindow(Configuration config) => this.config = config;
 
     internal void OnAddonEvent(AddonEvent type, AddonArgs args)
@@ -125,8 +121,6 @@ internal sealed unsafe class WorldTravelWindow
     {
         var unit = (AtkUnitBase*)(nint)Services.GameGui.GetAddonByName(AddonName);
         if (unit == null || !unit->IsVisible || unit->RootNode == null) return;
-
-        UpdateFilterVerify();
 
         if (owningAddon != (nint)unit)
         {
@@ -450,35 +444,7 @@ internal sealed unsafe class WorldTravelWindow
                                  $"listLength {listLength}->{afterListLength} " +
                                  $"entries='{string.Join("|", after.Where(x => x.Length > 0))}'");
 
-        // 1.5 秒后复核：游戏若把数组写回去，说明它只是渲染缓存，不是数据源。
-        verifyAt = Environment.TickCount64 + 1500;
-        verifyStart = start;
-        verifyCount = names.Length;
-
         return $"已改写 {slots} 个槽位（{group.Name}，{names.Length} 台）；" +
-               $"原生 ListLength {listLength}→{afterListLength}，1.5 秒后复核…";
-    }
-
-    /// <summary>复核改写后的数组是否被游戏改回去。</summary>
-    private void UpdateFilterVerify()
-    {
-        if (verifyAt == 0 || Environment.TickCount64 < verifyAt) return;
-        verifyAt = 0;
-
-        var entries = WorldTranslate.ReadAll();
-        var unit = (AtkUnitBase*)(nint)Services.GameGui.GetAddonByName(AddonName);
-        var listLength = 0;
-        var native = unit == null ? null : ResolveList(unit);
-        if (native != null) listLength = (int)native->ListLength;
-
-        var slice = entries.Skip(verifyStart).Take(verifyCount).ToArray();
-        var blanks = entries.Skip(verifyStart + verifyCount).Count(x => x.Length == 0);
-        var nonEmpty = entries.Count(x => x.Length > 0);
-
-        Services.Log.Information($"[DCGroup] filter verify: entries={nonEmpty} listLength={listLength} " +
-                                 $"slice='{string.Join("|", slice)}' tailBlanks={blanks}");
-
-        Services.Chat.Print($"[DCGroup] 复核：数组非空项 {nonEmpty} 条，ListLength={listLength}，" +
-                            $"前缀='{string.Join("/", slice)}'");
+               $"原生 ListLength {listLength}→{afterListLength}。看窗口里是否只剩 {names.Length} 条";
     }
 }
