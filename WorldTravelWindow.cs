@@ -572,19 +572,30 @@ internal sealed unsafe class WorldTravelWindow
         if (component == null || component->GetComponentType() != ComponentType.TreeList) return;
 
         var tree = (AtkComponentTreeList*)component;
+        var list = (AtkComponentList*)component;
         var names = CurrentWorldNames();
-
-        var signature = $"{config.SelectedDataCenter}|{string.Join(",", names)}";
-        if (signature == appliedSignature) return;
+        if (names.Length == 0) return;
 
         if (node->IsVisible() == false) node->ToggleVisibility(true);
+
+        // 原生 addon 每次刷新都会按 AtkValues 重建条目，所以要每帧核对，被改回去就再写一遍。
+        var current = tree->GetItemCount();
+        if (current == names.Length && appliedSignature == SignatureOf(names)) return;
 
         tree->SetItemCount((short)names.Length);
         for (var i = 0; i < names.Length; i++) tree->SetItemLabel(i, names[i]);
 
-        appliedSignature = signature;
-        Services.Log.Information($"[DCGroup] 原生列表 → {names.Length} 条：{string.Join(",", names)}");
+        tree->UpdateListItems();
+        tree->RecalculateVisibleItems(false);
+        tree->ScrollToItem(0);
+
+        appliedSignature = SignatureOf(names);
+        Services.Log.Information($"[DCGroup] 原生列表 {current}→{tree->GetItemCount()} 条" +
+                                 $"（期望 {names.Length}，ListLength={list->ListLength}，rows={list->NumVisibleRows}）");
+        Services.Chat.Print($"[DCGroup] 列表 {current}→{tree->GetItemCount()} 条（原生 ListLength={list->ListLength}）");
     }
+
+    private static string SignatureOf(string[] names) => $"{names.Length}|{string.Join(",", names)}";
 
     /// <summary>当前分组要显示的服务器名；「全部大区」时退回数组里的 28 台原名。</summary>
     private string[] CurrentWorldNames()
@@ -622,7 +633,14 @@ internal sealed unsafe class WorldTravelWindow
 
         var names = CurrentWorldNames();
         var rowOffset = row - start;
-        if (rowOffset >= names.Length) return;
+        if (rowOffset >= names.Length)
+        {
+            // 点到了超出本分组条数的空行：游戏按 28 台的老下标写了个别的服，直接取消。
+            WorldTranslate.CancelYesNo();
+            Services.Chat.Print($"[DCGroup] 该行不属于当前分组（第 {rowOffset + 1} 行 > {names.Length} 台），已取消");
+            return;
+        }
+
         if (names[rowOffset] == destination) return;
 
         // 行号 rowOffset 上显示的是 names[rowOffset]，游戏却写成了别的服 → 改发正确下标。
