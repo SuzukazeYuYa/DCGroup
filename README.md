@@ -4,7 +4,7 @@
 
 - 目标运行时：国服卫月（Dalamud 15 / API 15，.NET 10）
 - 分组数据：`WorldData.GroupTable` 固定维护（国服已合并大区，`World` 表 `DataCenter` 全部指向同一行，取不到归属）
-- 当前版本：0.6.3
+- 当前版本：0.9.5
 
 ## 分组（共 28 个服务器）
 
@@ -20,10 +20,15 @@
 ## 界面
 
 - 列表左侧顶部是一条 `◀ 陆行鸟 ▶` 选择条：点两端箭头按 全部 → 莫古力 → 陆行鸟 → 猫小胖 → 豆豆柴 → 全部 循环切换，点中间展开完整菜单。
-- 选择条与服务器行共用同一左边距（`TextInset = 箭头 18 + 8`），文字左缘对齐成一条竖线。
+- 选择条大区名在两条箭头之间**水平居中**；下拉菜单宽度与选择条**严格等宽**、左缘对齐，展开时像从选择条下面拉出来的一块。
+- 菜单项只有大区名（`全部` / `莫古力` / `陆行鸟` / `猫小胖` / `豆豆柴`），不带台数。
+- 选择条与服务器行共用同一左边距（`TextInset = 箭头 18 + 8`），文字左缘对齐成一条竖线；「全部」模式下列表没有分组标题，行序按原生顺序。
 - 行与底板全透明，直接透出游戏窗口自身背景；只有悬停（白 8%）与当前所在服（白 5%）有一层极淡提亮，无行分隔线。
+- **状态图标**：当前所在世界的行在文字左侧空槽画一个**定位针**，原始服务器（home）的行画一个**房子**，暖金 `(0.85, 0.78, 0.55)`；图标画在空槽里，不影响文字对齐。
+- **「返回」按钮**：出现在「原始服务器」名称条的右侧，点击直接把目标设成 home world 并走原生确认流程；角色就站在 home world 上时按钮不显示。
 - 字体默认用 ImGui 自带字体；`/dcgroup font game` 可换回游戏 Axis 字体（在 ImGui 缩放 1.167 下会略糊，故不默认）。
-- 确认框（`SelectYesno`）打开期间，插件侧所有点击（行、箭头、菜单）全部锁住，保证确认框独占。
+- 确认框（`SelectYesno`）打开期间，插件侧所有点击（行、箭头、菜单、返回按钮）全部锁住，保证确认框独占。
+- `/dcgroup config` 打开设置窗口：行高、选择条宽度、位置偏移、返回按钮偏移、缩放、字体、恢复默认。
 
 ## 实现方式
 
@@ -41,7 +46,7 @@
 2. 在 `UiBuilder.Draw` 里每帧把列表节点 `ToggleVisibility(false)`，用节点自身的 `ScreenX/ScreenY + GetWidth/GetHeight` 定位，按所选大区绘制行——**行数严格等于该分组的服务器数（8 / 8 / 7 / 5）**。
 3. 点击某行时给原生窗口发 `FireCallback(0, 列表下标)`，等价于玩家亲手点了那行：原生自己写 `AgentWorldTravel.DestinationWorldName`、弹 `SelectYesno`、提交申请。
    下标由 `WorldTranslate` 字符串数组推算，回读 `DestinationWorldName` 校验，不一致就换 ±1 下标重试。
-4. 首次运行自动选中自己所在的大区（`SelectionInitialized`），之后记住选择。
+4. **每次开窗**都把选择条重置到「当前所在世界所属的大区」（`WorldData.FindGroupByWorld(PlayerState.CurrentWorld.RowId)`），不沿用上次的手动选择；开窗后的临时切换只在本次有效。
 5. 窗口关闭（`PreHide / PreFinalize`）或插件卸载时把原生列表恢复显示。
 
 > **坑 1**：不要自己调 `AgentWorldTravel.SetupWorldTravelInfo`。国服实测它能写对 `DestinationWorldName`，
@@ -115,20 +120,24 @@ F:\FF14\XIVLauncherTestPlugin\DCGroup\
 
 | 字段 | 说明 |
 | --- | --- |
-| `SelectedDataCenter` | 上次选的大区（0 = 全部大区） |
-| `SelectionInitialized` | 是否已做过首次大区选择（首次运行自动选中自己所在大区） |
+| `SelectedDataCenter` | 上次选的大区（0 = 全部），开窗时按所在世界重新覆盖 |
+| `SelectionInitialized` | 兼容旧配置保留，已不参与判断 |
 | `RowHeight` | 行高，UI 单位，默认 24（原生实测） |
-| `ComboWidth` | 选择条宽度，UI 单位，默认 120 |
-| `ComboOffsetX/Y` | 选择条位置微调 |
+| `ComboWidth` | 选择条宽度，UI 单位，默认 120；下拉菜单与之等宽 |
+| `ComboOffsetX/Y` | 选择条位置微调（未端到端验证，默认 0） |
+| `ReturnOffsetX/Y` | 「返回」按钮偏移，默认 0 / 0 —— 代码里 `(66, -20)` 是已实测对准的基线，滑杆只做相对微调 |
 | `UiScale` | 原生坐标 → ImGui 坐标的换算系数，默认 0 = 按 1:1 使用（国服实测正确）；个别缩放下可 `/dcgroup scale 1.25` 写死 |
 | `UseGameFont` | 是否用游戏 Axis 字体，默认 false |
 | `NativeList` / `FilterNativeList` | 原生列表筛选实验开关，**默认全关**，开了会崩（见实现方式一节的表） |
+
+配置版本 `Version` 当前为 4，迁移链：v1→v2 关掉实验开关，v2→v3 写入返回按钮校准值，v3→v4 把该值搬进代码基线、配置偏移归零。
 
 ## 命令
 
 - `/dcgroup dump`：把窗口节点树、列表长度/行高/屏幕坐标、`WorldTranslate` 数组（每项对应的回调值）、代理状态
   写入 `%APPDATA%\XIVLauncherCN\DCGroup-dump.txt`（打开窗口时也会自动写一份，便于远程排查）。
 - `/dcgroup scale <值>`：手动校准坐标换算系数（`0` 恢复 1:1）。
+- `/dcgroup config`：打开设置窗口（外观参数与恢复默认）。
 - `/dcgroup font game|default`：切换字体。
 - `/dcgroup list native|overlay`：切换列表实现（`native` 为实验分支，可能崩）。
 - `/dcgroup filter on|off`：开关原生置灰筛选（实验，默认关）。
