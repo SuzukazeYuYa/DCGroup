@@ -13,3 +13,5 @@ obj/
 *.pdb
 # 构建产物（根目录误拷的 dll）
 *.dll
+
+dist/
