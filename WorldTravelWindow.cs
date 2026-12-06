@@ -86,9 +86,6 @@ internal sealed unsafe class WorldTravelWindow
     private readonly Configuration config;
     private readonly IFontAtlas fontAtlas;
 
-    /// <summary>国服 100% UI 缩放下的 addon 根节点宽度（实测 780）；用它反推当前缩放比。</summary>
-    private const float BaseRootWidth = 780f;
-
     /// <summary>游戏字体（Axis）在 100% 下的字号，实际字号 = 该值 × 缩放比。</summary>
     private const float BaseGameFontSize = 20f;
 
@@ -103,6 +100,21 @@ internal sealed unsafe class WorldTravelWindow
 
     /// <summary>已建好的字体像素字号，用于判断是否需要重建（缩放变了才重建）。</summary>
     private float builtFontPx = -1f;
+
+    /// <summary>原生图标是否已尝试解析（每个窗口只解一次）。</summary>
+    private bool iconResolved;
+
+    /// <summary>原生图标是否可用；false 时退回矢量绘制。</summary>
+    private bool pinIconReady;
+    private bool homeIconReady;
+
+    /// <summary>原生图标贴图与其 UV 范围。</summary>
+    private ImTextureID pinTex;
+    private ImTextureID homeTex;
+    private Vector2 pinUv0;
+    private Vector2 pinUv1;
+    private Vector2 homeUv0;
+    private Vector2 homeUv1;
 
     private AtkComponentList* list;
     private AtkResNode* hiddenNode;
@@ -139,33 +151,47 @@ internal sealed unsafe class WorldTravelWindow
     }
 
     /// <summary>
-    /// 当前 UI 缩放比。<c>config.UiScale</c> 有值时以它为准（手动校准），
-    /// 否则用 addon 根节点宽度 ÷ 100% 下的宽度反推——游戏 UI 缩放在 60%–200% 之间变化时，
-    /// 节点坐标与尺寸会按同一比例放大，所以这个比值就是「该乘多少」。
+    /// 当前 UI 缩放比。<c>config.UiScale</c> 有值时以它为准（手动校准）。
+    /// 否则用「节点的屏幕坐标 ÷ 节点本地坐标」反推：原生 addon 的 <c>GetWidth/GetHeight</c> 是**未缩放**的
+    /// 本地尺寸，而 <c>ScreenX/ScreenY</c> 已经乘过游戏 UI 缩放，两者相除就是当前这一档的比例。
+    /// 实测 140% 档下节点 20 本地 X=23、屏幕 X=1300+23×1.4=1332.2，比值 1.4。
     /// </summary>
-    private float ResolveScale(AtkUnitBase* unit)
+    private float ResolveScale(AtkUnitBase* unit, AtkComponentList* component)
     {
         if (config.UiScale > 0f) return config.UiScale;
 
-        var root = unit->RootNode;
-        var width = root == null ? 0f : root->GetWidth();
-        if (width < 100f) return 1f;
+        var owner = (AtkResNode*)component->OwnerNode;
+        var ratio = owner == null ? 0f : ScreenRatio(unit, owner);
+        if (ratio <= 0.05f) ratio = unit->Scale > 0.05f ? unit->Scale : 1f;
 
-        return Math.Clamp(width / BaseRootWidth, 0.5f, 2.5f);
+        return Math.Clamp(ratio, 0.5f, 2.5f);
+    }
+
+    /// <summary>
+    /// 单个节点的「屏幕像素 ÷ 本地像素」。本地偏移太小时除不出有效值，返回 0 让调用方换 X/Y 或退回 1。
+    /// </summary>
+    private static float ScreenRatio(AtkUnitBase* unit, AtkResNode* node)
+    {
+        var dx = node->ScreenX - unit->X;
+        if (MathF.Abs(node->X) > 4f && MathF.Abs(dx) > 4f) return dx / node->X;
+
+        var dy = node->ScreenY - unit->Y;
+        if (MathF.Abs(node->Y) > 4f && MathF.Abs(dy) > 4f) return dy / node->Y;
+
+        return 0f;
     }
 
     /// <summary>
     /// 按当前缩放重建字体：默认字体与 Axis 字体都建在与缩放匹配的像素字号上，
     /// 这样 140% / 80% 下文字和行高一起变大变小，也不会靠插值拉伸导致发糊。
-    /// 字号 = 100% 下的字号 × 缩放比；100% 下的字号由卫月默认字号除以 GlobalScale 得到，
-    /// 两种「GlobalScale 是否跟随游戏 UI 缩放」的假设下都能算出同一目标值。
+    /// 基线字号直接取首帧 <c>ImGui.GetFontSize()</c>（卫月默认字号，实测 19px），
+    /// **不要**再除以 GlobalScale——那会把基线从 19 算成 16.5，文字反而变小。
     /// </summary>
     private void EnsureFonts(AtkUnitBase* unit)
     {
         if (baseFontPx <= 0f)
         {
-            var global = ImGuiHelpers.GlobalScale > 0f ? ImGuiHelpers.GlobalScale : 1f;
-            baseFontPx = ImGui.GetFontSize() / global;
+            baseFontPx = ImGui.GetFontSize();
             if (baseFontPx <= 0f) baseFontPx = 17f;
         }
 
@@ -217,13 +243,16 @@ internal sealed unsafe class WorldTravelWindow
             var lines = new[]
             {
                 $"time        = {DateTime.Now:yyyy-MM-dd HH:mm:ss}",
-                $"root        = {(root == null ? "null" : $"{root->GetWidth():0.#}x{root->GetHeight():0.#}")}",
-                $"label19     = {(label == null ? "null" : $"{label->GetWidth():0.#}x{label->GetHeight():0.#}")}",
+                $"root        = {(root == null ? "null" : $"{root->GetWidth():0.#}x{root->GetHeight():0.#}")}（本地尺寸，不随 UI 缩放变化）",
+                $"label19     = {(label == null ? "null" : $"{label->GetWidth():0.#}x{label->GetHeight():0.#} @ local {label->X:0.#},{label->Y:0.#} screen {label->ScreenX:0.#},{label->ScreenY:0.#}")}",
                 $"listRect    = {cachedSize.X:0.#}x{cachedSize.Y:0.#} @ {cachedMin.X:0.#},{cachedMin.Y:0.#}",
-                $"uiScale     = {uiScale:0.000}（{(config.UiScale > 0f ? "配置写死" : "按根节点宽度反推")}）",
+                $"uiScale     = {uiScale:0.000}（{(config.UiScale > 0f ? "配置写死" : "按「屏幕坐标 ÷ 本地坐标」反推")}）",
+                $"addonScale  = {(unit == null ? 0f : unit->Scale):0.000}，HUDScaleIndex={(unit == null ? 0 : unit->HUDScaleTableIndex)}",
+                $"node20      = {(root == null ? "null" : $"local {cachedMin.X:0.#} screen ok")}",
                 $"globalScale = {ImGuiHelpers.GlobalScale:0.000}",
                 $"defaultFont = {ImGui.GetFontSize():0.0}px，基线 {baseFontPx:0.0}px，目标 {builtFontPx:0.0}px",
                 $"gameFont    = {(gameFont != null && gameFont.Available ? "可用" : "不可用")}，UseGameFont={config.UseGameFont}",
+                $"icons       = 定位针 {(pinIconReady ? "原生" : "矢量")}，房子 {(homeIconReady ? "原生" : "矢量")}",
                 $"window      = {ImGui.GetIO().DisplaySize.X:0}x{ImGui.GetIO().DisplaySize.Y:0}",
                 $"agentHome   = {(lobby == null || lobby->HomeWorldId == null ? 0 : *lobby->HomeWorldId)}",
             };
@@ -261,6 +290,14 @@ internal sealed unsafe class WorldTravelWindow
         dumpedForThisOpen = false;
         menuOpen = false;
         appliedSignature = string.Empty;
+
+        // 图标贴图属于这一份 addon 的 ULD，窗口重建后旧指针不能再用。
+        iconResolved = false;
+        pinIconReady = false;
+        homeIconReady = false;
+        pinTex = default;
+        homeTex = default;
+
         ApplyInitialSelection();
     }
 
@@ -335,18 +372,19 @@ internal sealed unsafe class WorldTravelWindow
             legacyModeApplied = false;
         }
 
-        var (min, size) = MeasureList(unit, list);
-        if (size.X < 8 || size.Y < 8) return;
-
-        // 缩放比每个窗口只解一次（同一个窗口开着时不会中途改 UI 缩放）；
-// 根节点宽度还没建好（<100）时先不解，等下一帧。
-        if (scaleResolvedFor != (nint)unit && unit->RootNode is not null && unit->RootNode->GetWidth() >= 100f)
+        // 缩放比每个窗口只解一次（同一个窗口开着时不会中途改 UI 缩放）。
+        // 必须在 MeasureList 之前解：列表尺寸要用它把本地尺寸换算成屏幕像素。
+        if (scaleResolvedFor != (nint)unit)
         {
-            uiScale = ResolveScale(unit);
+            uiScale = ResolveScale(unit, list);
             scaleResolvedFor = (nint)unit;
         }
 
+        var (min, size) = MeasureList(unit, list);
+        if (size.X < 8 || size.Y < 8) return;
+
         EnsureFonts(unit);
+        ResolveNativeIcons(unit);
 
         // 确认框（SelectYesno）是模态的：只要开着，标题条与所有服务器行都不再响应点击，
         // 否则会出现“确认框还在、背景条目却能点”的情况。
@@ -406,8 +444,9 @@ internal sealed unsafe class WorldTravelWindow
     }
 
     /// <summary>
-    /// 取列表可视区几何。节点 <c>ScreenX/ScreenY/GetWidth/GetHeight</c> 已经是当前缩放下的屏幕像素
-    /// （游戏 UI 缩放会同时放大坐标与尺寸），所以这里**不再乘缩放比**——再乘一次就会翻倍偏移。
+    /// 取列表可视区几何。节点 <c>ScreenX/ScreenY</c> 已是屏幕像素，可直接用；
+    /// 但 <c>GetWidth/GetHeight</c> 是**未缩放**的本地尺寸（实测 100% 与 140% 都是 210×340），
+    /// 必须乘 <see cref="uiScale"/> 才能和屏幕坐标对齐。
     /// 隐藏状态下 <c>ListWidth/ListHeight/ItemHeight</c> 全是废值（国服实测 0x0 / 1x1），
     /// 所以尺寸只认节点自身的 <c>GetWidth/GetHeight</c>，行高由插件按缩放自己算。
     /// </summary>
@@ -421,7 +460,7 @@ internal sealed unsafe class WorldTravelWindow
         var absY = hasScreen ? owner->ScreenY : unit->Y + (owner->ScreenY - root->ScreenY);
 
         cachedMin = new Vector2(absX, absY);
-        cachedSize = new Vector2(owner->GetWidth(), owner->GetHeight());
+        cachedSize = new Vector2(owner->GetWidth(), owner->GetHeight()) * uiScale;
         return (cachedMin, cachedSize);
     }
 
@@ -796,10 +835,81 @@ internal sealed unsafe class WorldTravelWindow
         return *agent->HomeWorldId;
     }
 
-    /// <summary>当前所在服：定位针图标（实心水滴 + 中心镂空，形状按原生图标抓取）。</summary>
-    private static void DrawPinIcon(ImDrawListPtr draw, Vector2 rowMin, float rowH, float unit)
+    /// <summary>
+    /// 图标中心点：文字列左侧的槽位（不占文字宽度，所以文字对齐不受影响）。
+    /// </summary>
+    private static Vector2 IconCenter(Vector2 rowMin, float rowH, float unit) =>
+        new(rowMin.X + TextInset(unit) + RowTextShift() - 9 * unit, rowMin.Y + rowH * 0.5f);
+
+    /// <summary>
+    /// 原生图标只解一次：从 addon 自己的 image 节点 10（定位针）/ 15（房子）取出贴图。
+    /// 取不到就退回矢量绘制，所以这里失败不影响功能。
+    /// </summary>
+    private void ResolveNativeIcons(AtkUnitBase* unit)
     {
-        var center = new Vector2(rowMin.X + TextInset(unit) + RowTextShift() - 9 * unit, rowMin.Y + rowH * 0.5f);
+        if (iconResolved) return;
+        iconResolved = true;
+
+        pinIconReady = TryGetNodeImage(unit, 10, out pinTex, out pinUv0, out pinUv1);
+        homeIconReady = TryGetNodeImage(unit, 15, out homeTex, out homeUv0, out homeUv1);
+        Services.Log.Information(
+            $"[DCGroup] 原生图标：定位针={(pinIconReady ? "已取到" : "取不到，用矢量代替")}，房子={(homeIconReady ? "已取到" : "取不到，用矢量代替")}");
+    }
+
+    /// <summary>
+    /// 从 image 节点取出「贴图 + UV」。UV 用 ULD part 的 U/V/W/H 除以贴图实际宽高得到，
+    /// 因为一张 ULD 贴图里通常排着好几个图标，直接用 (0,0)-(1,1) 会画出整张图。
+    /// </summary>
+    private static bool TryGetNodeImage(AtkUnitBase* unit, uint nodeId, out ImTextureID texture,
+        out Vector2 uv0, out Vector2 uv1)
+    {
+        texture = default;
+        uv0 = Vector2.Zero;
+        uv1 = Vector2.One;
+
+        var node = FindNodeById(unit, nodeId);
+        if (node == null || node->Type != NodeType.Image) return false;
+
+        var image = (AtkImageNode*)node;
+        var parts = image->PartsList;
+        if (parts == null || parts->Parts == null || image->PartId >= parts->PartCount) return false;
+
+        var part = parts->Parts[image->PartId];
+        var asset = part.UldAsset;
+        if (asset == null) return false;
+
+        var kernel = asset->AtkTexture.GetKernelTexture();
+        if (kernel == null || kernel->D3D11ShaderResourceView == null) return false;
+
+        var width = (float)kernel->ActualWidth;
+        var height = (float)kernel->ActualHeight;
+        if (width <= 0f || height <= 0f) return false;
+
+        texture = new ImTextureID(kernel->D3D11ShaderResourceView);
+        uv0 = new Vector2(part.U / width, part.V / height);
+        uv1 = new Vector2((part.U + part.Width) / width, (part.V + part.Height) / height);
+        return true;
+    }
+
+    /// <summary>把原生贴图按正方框画到中心点上（正方形，避免按 ULD 里的非等比宽高拉变形）。</summary>
+    private static void DrawNativeIcon(ImDrawListPtr draw, ImTextureID texture, Vector2 uv0, Vector2 uv1,
+        Vector2 center, float unit)
+    {
+        var half = 10f * unit;
+        draw.AddImage(texture, center - new Vector2(half, half), center + new Vector2(half, half),
+            uv0, uv1, uint.MaxValue);
+    }
+
+    /// <summary>当前所在服：优先用原生定位针贴图，取不到时退回矢量水滴。</summary>
+    private void DrawPinIcon(ImDrawListPtr draw, Vector2 rowMin, float rowH, float unit)
+    {
+        var center = IconCenter(rowMin, rowH, unit);
+        if (pinIconReady)
+        {
+            DrawNativeIcon(draw, pinTex, pinUv0, pinUv1, center, unit);
+            return;
+        }
+
         var color = ImGui.ColorConvertFloat4ToU32(IconColor);
         var r = 3.6f * unit;
 
@@ -815,10 +925,16 @@ internal sealed unsafe class WorldTravelWindow
             ImGui.ColorConvertFloat4ToU32(new Vector4(0.10f, 0.10f, 0.12f, 0.85f)), 10);
     }
 
-    /// <summary>原始服务器：房子图标（屋顶三角 + 屋身 + 门），线稿风格。</summary>
-    private static void DrawHomeIcon(ImDrawListPtr draw, Vector2 rowMin, float rowH, float unit)
+    /// <summary>原始服务器：优先用原生房子贴图，取不到时退回矢量线稿。</summary>
+    private void DrawHomeIcon(ImDrawListPtr draw, Vector2 rowMin, float rowH, float unit)
     {
-        var center = new Vector2(rowMin.X + TextInset(unit) + RowTextShift() - 9 * unit, rowMin.Y + rowH * 0.5f);
+        var center = IconCenter(rowMin, rowH, unit);
+        if (homeIconReady)
+        {
+            DrawNativeIcon(draw, homeTex, homeUv0, homeUv1, center, unit);
+            return;
+        }
+
         var color = ImGui.ColorConvertFloat4ToU32(IconColor);
         var half = 5f * unit;
         var thickness = 1.4f * unit;
@@ -867,7 +983,7 @@ internal sealed unsafe class WorldTravelWindow
         if (destination == pendingName)
         {
             Services.Log.Information($"[DCGroup] 传送目标校验通过：{destination}（callback value={pendingCandidates[pendingStep]}）");
-            Services.Chat.Print($"[DCGroup] 已选中 {pendingName}，请在确认框点「是」");
+            Services.Log.Information($"[DCGroup] 已选中 {pendingName}，等待原生确认框");
             pendingWorld = 0;
             return;
         }
@@ -884,7 +1000,7 @@ internal sealed unsafe class WorldTravelWindow
         }
 
         Services.Log.Warning($"[DCGroup] 全部候选下标失败：dest='{destination}' 期望='{pendingName}'");
-        Services.Chat.Print($"[DCGroup] 传送目标校验失败：agent 目标为 '{destination}'，期望 '{pendingName}'，请反馈 /dcgroup dump");
+        Services.Log.Warning($"[DCGroup] 传送目标校验失败：agent 目标为 '{destination}'，期望 '{pendingName}'，请执行 /xllog 查看或反馈");
         pendingWorld = 0;
     }
 
@@ -954,7 +1070,7 @@ internal sealed unsafe class WorldTravelWindow
         var unit = (AtkUnitBase*)(nint)Services.GameGui.GetAddonByName(AddonName);
         if (unit == null || !unit->IsVisible)
         {
-            Services.Chat.Print("[DCGroup] 跨界传送窗口已关闭，无法发起传送");
+            Services.Log.Warning("[DCGroup] 跨界传送窗口已关闭，无法发起传送");
             return;
         }
 
@@ -964,7 +1080,7 @@ internal sealed unsafe class WorldTravelWindow
 
         if (!WorldTranslate.TryGetSelectIndex(entries, worldName, listLength, out var selectIndex))
         {
-            Services.Chat.Print($"[DCGroup] 原生列表里找不到 {worldName}，请执行 /dcgroup dump");
+            Services.Log.Warning($"[DCGroup] 原生列表里找不到 {worldName}，请执行 /dcgroup dump");
             return;
         }
 

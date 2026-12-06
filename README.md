@@ -4,7 +4,7 @@
 
 - 目标运行时：国服卫月（Dalamud 15 / API 15，.NET 10）
 - 分组数据：`WorldData.GroupTable` 固定维护（国服已合并大区，`World` 表 `DataCenter` 全部指向同一行，取不到归属）
-- 当前版本：0.9.5
+- 当前版本：0.9.9
 
 ## 分组（共 28 个服务器）
 
@@ -140,11 +140,15 @@ F:\FF14\XIVLauncherTestPlugin\DCGroup\
 | 项目 | 处理方式 |
 | --- | --- |
 | 位置 | 直接用 addon 节点的 `ScreenX/ScreenY`（已含缩放），**不再相乘** |
+| 节点尺寸 | 节点的 `GetWidth/GetHeight` 是**未缩放**的本地尺寸（100% 与 140% 都是 210×340），必须乘 `uiScale` |
 | 插件自绘尺寸 | 行高、文字左边距、选择条、菜单行高、图标半径、「返回」按钮……统一乘缩放比 `uiScale` |
-| 缩放比来源 | `addon 根节点宽度 ÷ 780`（100% 实测值），每开一次窗口解一次；`UiScale` 配了值则以配置为准 |
-| 字体 | 默认字体与 Axis 字体都按 `基线字号 × uiScale` 重建（半像素粒度），不靠插值拉伸，避免发糊；Axis 不支持的字号自动退回 20 号 |
+| 缩放比来源 | 节点 `ScreenX` 与 `X`（本地）的比值，即「屏幕像素 ÷ 本地像素」；140% 档实测 `(1332.2 − 1300) ÷ 23 = 1.4`。每开一次窗口解一次，`UiScale` 配了值则以配置为准 |
+| 字体 | 默认字体与 Axis 字体都按 `首帧字号(19px) × uiScale` 重建（半像素粒度），不靠插值拉伸，避免发糊；Axis 不支持的字号自动退回 20 号。**不要**再除以 `GlobalScale`，那会把 19 算成 16.5，文字反而变小 |
+| 行内图标 | 优先取 addon 自身 image 节点（10 定位针 / 15 房子）的原生贴图，UV 用 ULD part 的 `U/V/W/H ÷ 贴图实际宽高`；取不到才退回矢量绘制 |
 
-打开窗口时会在 `%APPDATA%\XIVLauncherCN\DCGroup-scale.txt` 写一份缩放诊断（根节点尺寸、`uiScale`、`GlobalScale`、实际字体像素、窗口分辨率），缩放对不齐时把这个文件发回来即可定位。
+打开窗口时会在 `%APPDATA%\XIVLauncherCN\DCGroup-scale.txt` 写一份缩放诊断（根节点尺寸、节点本地/屏幕坐标、`uiScale`、`AtkUnitBase.Scale`、`GlobalScale`、实际字体像素、图标来源、窗口分辨率），缩放对不齐时把这个文件发回来即可定位。
+
+> 注意：游戏「缩放窗口」**不改变**节点本地尺寸（`GetWidth()` 恒为 780），所以早期用「根节点宽度 ÷ 780」反推的写法恒得 1.0，适配等于没做——这是 0.9.8 缩放失效的原因，0.9.9 已改为按「屏幕 ÷ 本地坐标」反推。
 
 ## 命令
 
@@ -159,7 +163,7 @@ F:\FF14\XIVLauncherTestPlugin\DCGroup\
 
 ## 排错
 
-- 点了聊天框报「校验失败：agent 目标为 'X'，期望 'Y'」：回调下标算错了。看 `DCGroup-dump.txt` 里
+- 日志里报「校验失败（`/xllog` 查看）：agent 目标为 'X'，期望 'Y'」：回调下标算错了。看 `DCGroup-dump.txt` 里
   `WorldTranslate 数组` 段的「列表段起点」，确认目标服那一行的 `callback` 值，再核对 `/xllog` 里
   `FireSelect(0, N)` 实际发的 N。
 - 确认框里服务器名是空的：下标落到了列表外的空槽，同样按上面的 `callback` 列对照。
