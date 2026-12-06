@@ -52,6 +52,7 @@ internal sealed unsafe class WorldTravelWindow
     private static readonly Vector4 BarFillHover = new(0.10f, 0.10f, 0.13f, 0.86f);
     private static readonly Vector4 MenuFill = new(0.06f, 0.06f, 0.08f, 0.80f);
     private static readonly Vector4 MenuItemHover = new(1f, 1f, 1f, 0.12f);
+    private static readonly Vector4 IconColor = new(0.85f, 0.78f, 0.55f, 1f);
 
     /// <summary>标题条与服务器行共用的文字左边距：箭头宽度 + 内缩，保证两处文字左缘对齐。</summary>
     private static float TextInset(float unit) => 18 * unit + 8 * unit;
@@ -541,11 +542,69 @@ internal sealed unsafe class WorldTravelWindow
         draw.AddText(new Vector2(min.X + TextInset(unit), min.Y + (rowH - textSize.Y) * 0.5f),
             ImGui.ColorConvertFloat4ToU32(isCurrent ? RowTextDim : RowText), name);
 
+        // 图标画在文字列左侧的槽位里，不占用文字列宽度，所以文字对齐不受影响。
+        var isHome = worldId == HomeWorld();
+        if (isCurrent) DrawPinIcon(draw, min, rowH, unit);
+        else if (isHome) DrawHomeIcon(draw, min, rowH, unit);
+
         if (clicked && !isCurrent && !modalOpen)
         {
             menuOpen = false;
             ClickWorld(worldId);
         }
+    }
+
+    /// <summary>原始服务器（角色创建时所在服）。原生窗口把它标成房子图标。</summary>
+    private static uint HomeWorld()
+    {
+        var agent = AgentWorldTravel.Instance();
+        if (agent == null || agent->HomeWorldId == null) return 0;
+        return *agent->HomeWorldId;
+    }
+
+    /// <summary>当前所在服：定位针图标（实心水滴 + 中心镂空，形状按原生图标抓取）。</summary>
+    private static void DrawPinIcon(ImDrawListPtr draw, Vector2 rowMin, float rowH, float unit)
+    {
+        var center = new Vector2(rowMin.X + TextInset(unit) - 9 * unit, rowMin.Y + rowH * 0.5f);
+        var color = ImGui.ColorConvertFloat4ToU32(IconColor);
+        var r = 3.6f * unit;
+
+        // 水滴：上方圆 + 下方收尖。
+        draw.AddCircleFilled(new Vector2(center.X, center.Y - 1.2f * unit), r, color, 14);
+        draw.AddTriangleFilled(
+            new Vector2(center.X - r * 0.72f, center.Y + 1.6f * unit),
+            new Vector2(center.X + r * 0.72f, center.Y + 1.6f * unit),
+            new Vector2(center.X, center.Y + 6f * unit), color);
+
+        // 中心镂空不做挖空（背景透明、无法擦除），改用暗点模拟针孔。
+        draw.AddCircleFilled(new Vector2(center.X, center.Y - 1.2f * unit), r * 0.42f,
+            ImGui.ColorConvertFloat4ToU32(new Vector4(0.10f, 0.10f, 0.12f, 0.85f)), 10);
+    }
+
+    /// <summary>原始服务器：房子图标（屋顶三角 + 屋身 + 门），线稿风格。</summary>
+    private static void DrawHomeIcon(ImDrawListPtr draw, Vector2 rowMin, float rowH, float unit)
+    {
+        var center = new Vector2(rowMin.X + TextInset(unit) - 9 * unit, rowMin.Y + rowH * 0.5f);
+        var color = ImGui.ColorConvertFloat4ToU32(IconColor);
+        var half = 5f * unit;
+        var thickness = 1.4f * unit;
+
+        var apex = new Vector2(center.X, center.Y - 5f * unit);
+        var left = new Vector2(center.X - half, center.Y - 0.6f * unit);
+        var right = new Vector2(center.X + half, center.Y - 0.6f * unit);
+        draw.AddTriangle(apex, left, right, color, thickness);
+
+        var bodyMin = new Vector2(center.X - half * 0.72f, center.Y - 0.6f * unit);
+        var bodyMax = new Vector2(center.X + half * 0.72f, center.Y + 5f * unit);
+        draw.PathLineTo(bodyMin);
+        draw.PathLineTo(new Vector2(bodyMax.X, bodyMin.Y));
+        draw.PathLineTo(bodyMax);
+        draw.PathLineTo(new Vector2(bodyMin.X, bodyMax.Y));
+        draw.PathStroke(color, ImDrawFlags.None, thickness);
+
+        // 门：底部中间一个小竖口。
+        draw.AddLine(new Vector2(center.X, bodyMax.Y - 3f * unit),
+            new Vector2(center.X, bodyMax.Y), color, thickness);
     }
 
     /// <summary>
