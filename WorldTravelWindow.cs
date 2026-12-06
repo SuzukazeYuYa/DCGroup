@@ -2,6 +2,8 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
+using Dalamud.Interface.GameFonts;
+using Dalamud.Interface.ManagedFontAtlas;
 using Dalamud.Interface.Utility;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using FFXIVClientStructs.FFXIV.Component.GUI;
@@ -28,6 +30,13 @@ internal sealed unsafe class WorldTravelWindow
 {
     private const string AddonName = "WorldTravelSelect";
 
+    /// <summary>覆盖在原生窗口上的透明层：不要装饰、不要背景、不接受焦点。</summary>
+    private const ImGuiWindowFlags OverlayFlags =
+        ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoMove |
+        ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoNav |
+        ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoBringToFrontOnFocus |
+        ImGuiWindowFlags.NoBackground;
+
     /// <summary>原生列表组件的候选节点 ID：20 为当前布局的服务器列表，7 为带大区下拉的历史布局。</summary>
     private static readonly uint[] ListNodeCandidates = [20u, 7u];
 
@@ -39,6 +48,7 @@ internal sealed unsafe class WorldTravelWindow
     private static readonly Vector4 HeaderText = new(0.72f, 0.72f, 0.80f, 1f);
 
     private readonly Configuration config;
+    private readonly IFontHandle gameFont;
 
     private AtkComponentList* list;
     private AtkResNode* hiddenNode;
@@ -53,7 +63,17 @@ internal sealed unsafe class WorldTravelWindow
     private int pendingStep;
     private int pendingWaitFrames;
 
-    internal WorldTravelWindow(Configuration config) => this.config = config;
+    /// <summary>大区选择区（点一下弹出菜单），位置与尺寸每帧重算，供菜单定位。</summary>
+    private Vector2 headerMin;
+    private Vector2 headerSize;
+    private bool menuOpen;
+
+    internal WorldTravelWindow(Configuration config, IFontAtlas fontAtlas)
+    {
+        this.config = config;
+        // 用游戏字体（Axis）画文字，这是“像原生”最关键的一步。
+        gameFont = fontAtlas.NewGameFontHandle(new GameFontStyle(GameFontFamily.Axis, 20f));
+    }
 
     internal void OnAddonEvent(AddonEvent type, AddonArgs args)
     {
@@ -77,6 +97,7 @@ internal sealed unsafe class WorldTravelWindow
     {
         list = null;
         dumpedForThisOpen = false;
+        menuOpen = false;
         ApplyInitialSelection();
     }
 
@@ -144,9 +165,19 @@ internal sealed unsafe class WorldTravelWindow
             AddonDump.AutoWrite(unit);
         }
 
-        DrawDataCenterCombo(min);
-        DrawWorldRows(min, min + size);
-        UpdateTravelAttempt();
+        // 全部文字改用游戏字体（Axis 20px），字体未就绪时退回 ImGui 默认字体。
+        var fontScope = gameFont.Available ? gameFont.Push() : null;
+        try
+        {
+            DrawDataCenterSelector(min);
+            DrawWorldRows(min, min + size);
+            DrawDataCenterMenu();
+            UpdateTravelAttempt();
+        }
+        finally
+        {
+            fontScope?.Dispose();
+        }
     }
 
     /// <summary>
@@ -187,56 +218,125 @@ internal sealed unsafe class WorldTravelWindow
         hiddenNode = null;
     }
 
-    private void DrawDataCenterCombo(Vector2 listMin)
+    /// <summary>
+    /// 大区选择区：画一条“大区：陆行鸟 ▾”的标题条，点一下在下方弹出菜单。
+    /// 形状与交互按游戏右键菜单做（悬停高亮、点选生效、ESC/点列表关闭）。
+    /// </summary>
+    private void DrawDataCenterSelector(Vector2 listMin)
     {
         var unit = config.UiScale > 0f ? config.UiScale : 1f;
-        var width = config.ComboWidth * unit;
-        var height = 20 * unit;
-
-        ImGui.SetNextWindowPos(new Vector2(
+        headerSize = new Vector2(config.ComboWidth * unit, 22 * unit);
+        headerMin = new Vector2(
             listMin.X + config.ComboOffsetX * unit,
-            listMin.Y - height - 4 * unit + config.ComboOffsetY * unit));
-        ImGui.SetNextWindowSize(new Vector2(width, height));
+            listMin.Y - headerSize.Y - 4 * unit + config.ComboOffsetY * unit);
 
-        const ImGuiWindowFlags flags =
-            ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoMove |
-            ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoNav |
-            ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoBringToFrontOnFocus |
-            ImGuiWindowFlags.NoBackground;
+        ImGui.SetNextWindowPos(headerMin);
+        ImGui.SetNextWindowSize(headerSize);
 
-        // 不压掉 WindowMinSize（默认 32）和 WindowPadding（默认 8），否则下拉会被撑高、内部控件被挤窄。
         ImGui.PushStyleVar(ImGuiStyleVar.WindowMinSize, new Vector2(1, 1));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(0, 0));
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(4 * unit, 1 * unit));
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(0, 0));
-        ImGui.PushStyleColor(ImGuiCol.FrameBg, new Vector4(0.11f, 0.11f, 0.14f, 0.96f));
-        ImGui.PushStyleColor(ImGuiCol.FrameBgHovered, new Vector4(0.17f, 0.17f, 0.22f, 0.98f));
-        ImGui.PushStyleColor(ImGuiCol.FrameBgActive, new Vector4(0.20f, 0.20f, 0.26f, 1f));
-        ImGui.PushStyleColor(ImGuiCol.PopupBg, new Vector4(0.08f, 0.08f, 0.11f, 0.98f));
-        ImGui.PushStyleColor(ImGuiCol.Border, new Vector4(0.45f, 0.45f, 0.52f, 1f));
-        ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.92f, 0.92f, 0.96f, 1f));
 
-        if (ImGui.Begin("###DCGroupCombo", flags))
+        if (ImGui.Begin("###DCGroupHeader", OverlayFlags))
         {
-            var current = config.SelectedDataCenter;
-            var preview = current == 0 ? "全部大区" : WorldData.FindGroup(current)?.Name ?? "全部大区";
+            var hovered = ImGui.IsMouseHoveringRect(headerMin, headerMin + headerSize);
+            var clicked = ImGui.InvisibleButton("##header", headerSize);
+            var draw = ImGui.GetWindowDrawList();
 
-            ImGui.SetNextItemWidth(-1);
-            if (ImGui.BeginCombo("###dc", preview))
+            draw.AddRectFilled(headerMin, headerMin + headerSize,
+                ImGui.ColorConvertFloat4ToU32(hovered || menuOpen ? RowFillHover : RowFill));
+            draw.AddRect(headerMin, headerMin + headerSize, ImGui.ColorConvertFloat4ToU32(RowBorder));
+
+            var label = $"大区：{CurrentDataCenterName()}";
+            var textSize = ImGui.CalcTextSize(label);
+            draw.AddText(new Vector2(headerMin.X + 8 * unit, headerMin.Y + (headerSize.Y - textSize.Y) * 0.5f),
+                ImGui.ColorConvertFloat4ToU32(RowText), label);
+
+            // 右下角的小三角，提示可展开。
+            var cx = headerMin.X + headerSize.X - 12 * unit;
+            var cy = headerMin.Y + headerSize.Y * 0.5f;
+            draw.AddTriangleFilled(new Vector2(cx - 4 * unit, cy - 2 * unit), new Vector2(cx + 4 * unit, cy - 2 * unit),
+                new Vector2(cx, cy + 3 * unit), ImGui.ColorConvertFloat4ToU32(RowText));
+
+            if (clicked) menuOpen = !menuOpen;
+        }
+
+        ImGui.End();
+        ImGui.PopStyleVar(3);
+    }
+
+    /// <summary>大区菜单本体；条目数与分组表一致，选中即生效并关闭。</summary>
+    private void DrawDataCenterMenu()
+    {
+        if (!menuOpen) return;
+
+        if (ImGui.IsKeyPressed(ImGuiKey.Escape))
+        {
+            menuOpen = false;
+            return;
+        }
+
+        var unit = config.UiScale > 0f ? config.UiScale : 1f;
+        var itemHeight = 24 * unit;
+        var entries = 1 + WorldData.Groups.Count;
+        var menuMin = new Vector2(headerMin.X, headerMin.Y + headerSize.Y + 2 * unit);
+        var menuSize = new Vector2(Math.Max(headerSize.X, 150 * unit), entries * itemHeight + 4 * unit);
+
+        ImGui.SetNextWindowPos(menuMin);
+        ImGui.SetNextWindowSize(menuSize);
+
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowMinSize, new Vector2(1, 1));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(2 * unit, 2 * unit));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(0, 0));
+
+        if (ImGui.Begin("###DCGroupMenu", OverlayFlags))
+        {
+            var draw = ImGui.GetWindowDrawList();
+            draw.AddRectFilled(menuMin, menuMin + menuSize, ImGui.ColorConvertFloat4ToU32(new Vector4(0.06f, 0.06f, 0.08f, 0.97f)));
+            draw.AddRect(menuMin, menuMin + menuSize, ImGui.ColorConvertFloat4ToU32(RowBorder));
+
+            if (ImGui.BeginChild("##menuScroll", new Vector2(0, 0)))
             {
-                if (ImGui.Selectable("全部大区", current == 0)) SelectDataCenter(0);
+                var innerWidth = ImGui.GetContentRegionAvail().X;
+
+                if (DrawMenuEntry("全部大区", config.SelectedDataCenter == 0, innerWidth, itemHeight))
+                    SelectDataCenter(0);
+
                 foreach (var group in WorldData.Groups)
-                    if (ImGui.Selectable($"{group.Name}（{group.WorldIds.Count}）", current == group.DataCenterId))
+                    if (DrawMenuEntry($"{group.Name}（{group.WorldIds.Count}）", config.SelectedDataCenter == group.DataCenterId, innerWidth, itemHeight))
                         SelectDataCenter(group.DataCenterId);
 
-                ImGui.EndCombo();
+                ImGui.EndChild();
             }
         }
 
         ImGui.End();
-        ImGui.PopStyleColor(6);
-        ImGui.PopStyleVar(4);
+        ImGui.PopStyleVar(3);
     }
+
+    private bool DrawMenuEntry(string label, bool selected, float width, float height)
+    {
+        var origin = ImGui.GetCursorScreenPos();
+        ImGui.PushID(label);
+        var clicked = ImGui.InvisibleButton("##entry", new Vector2(width, height));
+        var hovered = ImGui.IsItemHovered();
+        ImGui.PopID();
+
+        var draw = ImGui.GetWindowDrawList();
+        var min = origin;
+        var max = new Vector2(origin.X + width, origin.Y + height);
+        if (hovered) draw.AddRectFilled(min, max, ImGui.ColorConvertFloat4ToU32(new Vector4(0.24f, 0.22f, 0.30f, 1f)));
+
+        var textSize = ImGui.CalcTextSize(label);
+        draw.AddText(new Vector2(min.X + (width - textSize.X) * 0.5f, min.Y + (height - textSize.Y) * 0.5f),
+            ImGui.ColorConvertFloat4ToU32(selected ? RowTextDim : RowText), label);
+
+        if (clicked) menuOpen = false;
+        return clicked;
+    }
+
+    private string CurrentDataCenterName() =>
+        config.SelectedDataCenter == 0 ? "全部大区" : WorldData.FindGroup(config.SelectedDataCenter)?.Name ?? "全部大区";
 
     private void DrawWorldRows(Vector2 listMin, Vector2 listMax)
     {
@@ -324,7 +424,11 @@ internal sealed unsafe class WorldTravelWindow
         draw.AddText(new Vector2(min.X + (width - textSize.X) * 0.5f, min.Y + (max.Y - min.Y - textSize.Y) * 0.5f),
             ImGui.ColorConvertFloat4ToU32(isCurrent ? RowTextDim : RowText), name);
 
-        if (clicked && !isCurrent) ClickWorld(worldId);
+        if (clicked && !isCurrent)
+        {
+            menuOpen = false;
+            ClickWorld(worldId);
+        }
     }
 
     /// <summary>

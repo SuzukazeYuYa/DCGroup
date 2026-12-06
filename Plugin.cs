@@ -23,7 +23,7 @@ public sealed class Plugin : IDalamudPlugin
         Config = pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         Config.Initialize(pluginInterface);
 
-        window = new WorldTravelWindow(Config);
+        window = new WorldTravelWindow(Config, pluginInterface.UiBuilder.FontAtlas);
 
         Services.Commands.AddHandler(CommandName, new CommandInfo(OnCommand)
         {

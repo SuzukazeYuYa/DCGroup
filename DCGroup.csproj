@@ -8,7 +8,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>DCGroup</AssemblyName>
     <RootNamespace>DCGroup</RootNamespace>
-    <Version>0.1.11.0</Version>
+    <Version>0.3.0.0</Version>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
     <!-- 国服卫月（Dalamud 15 / API 15）运行时目录 -->
