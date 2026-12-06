@@ -14,6 +14,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private readonly IDalamudPluginInterface pluginInterface;
     private readonly WorldTravelWindow window;
+    private readonly SettingsUi settings;
 
     public Plugin(IDalamudPluginInterface pluginInterface)
     {
@@ -33,10 +34,11 @@ public sealed class Plugin : IDalamudPlugin
         }
 
         window = new WorldTravelWindow(Config, pluginInterface.UiBuilder.FontAtlas);
+        settings = new SettingsUi(Config);
 
         Services.Commands.AddHandler(CommandName, new CommandInfo(OnCommand)
         {
-            HelpMessage = "dump：输出跨界传送窗口结构；scale <值>：手动校准坐标换算系数（0=自动）",
+            HelpMessage = "dump：输出窗口结构；scale <值>；font game|default；list native|overlay；filter on|off；legacy；config：打开设置",
         });
 
         Services.AddonLifecycle.RegisterListener(AddonEvent.PostSetup, AddonName, window.OnAddonEvent);
@@ -46,12 +48,21 @@ public sealed class Plugin : IDalamudPlugin
         Services.AddonLifecycle.RegisterListener(AddonEvent.PreFinalize, AddonName, window.OnAddonEvent);
 
         pluginInterface.UiBuilder.Draw += window.Draw;
+        pluginInterface.UiBuilder.Draw += settings.Draw;
+
+        // 卫月插件列表里的「设置」与「打开」按钮：都指向同一个设置窗口，避免开发警告。
+        pluginInterface.UiBuilder.OpenConfigUi += settings.Toggle;
+        pluginInterface.UiBuilder.OpenMainUi += settings.Toggle;
+
         Services.Log.Information("[DCGroup] 已加载");
     }
 
     public void Dispose()
     {
         pluginInterface.UiBuilder.Draw -= window.Draw;
+        pluginInterface.UiBuilder.Draw -= settings.Draw;
+        pluginInterface.UiBuilder.OpenConfigUi -= settings.Toggle;
+        pluginInterface.UiBuilder.OpenMainUi -= settings.Toggle;
         Services.AddonLifecycle.UnregisterListener(window.OnAddonEvent);
         Services.Commands.RemoveHandler(CommandName);
         window.RestoreNativeList();
@@ -63,7 +74,7 @@ public sealed class Plugin : IDalamudPlugin
 
         if (args.Length == 0)
         {
-            Services.Chat.Print("[DCGroup] /dcgroup dump | /dcgroup scale <值>");
+            Services.Chat.Print("[DCGroup] /dcgroup config | dump | scale <值> | font game|default | list native|overlay | filter on|off | legacy");
             return;
         }
 
@@ -93,6 +104,10 @@ public sealed class Plugin : IDalamudPlugin
                 Services.Chat.Print($"[DCGroup] 字体 = {(Config.UseGameFont ? "游戏 Axis" : "ImGui 默认")}");
                 break;
 
+            case "config":
+                settings.Toggle();
+                break;
+
             case "legacy":
                 Services.Chat.Print($"[DCGroup] {window.ToggleLegacy()}");
                 break;
@@ -105,7 +120,7 @@ public sealed class Plugin : IDalamudPlugin
                 break;
 
             default:
-                Services.Chat.Print("[DCGroup] /dcgroup dump | scale <值> | list native|overlay | legacy");
+                Services.Chat.Print("[DCGroup] /dcgroup dump | config | scale <值> | font game|default | list native|overlay | filter on|off | legacy");
                 break;
         }
     }
