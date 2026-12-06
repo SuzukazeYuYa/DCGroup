@@ -54,6 +54,12 @@ public sealed class Configuration : IPluginConfiguration
     /// </summary>
     public bool UseGameFont { get; set; }
 
+    /// <summary>「返回」按钮的位置微调（UI 单位），挂在窗口左上角基准点上。</summary>
+    public float ReturnOffsetX { get; set; }
+
+    /// <summary>「返回」按钮的垂直微调（UI 单位）。</summary>
+    public float ReturnOffsetY { get; set; }
+
     [JsonIgnore] private IDalamudPluginInterface PluginInterface { get; set; } = null!;
 
     public void Initialize(IDalamudPluginInterface pluginInterface) => PluginInterface = pluginInterface;

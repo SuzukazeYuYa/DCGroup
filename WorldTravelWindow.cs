@@ -224,8 +224,10 @@ internal sealed unsafe class WorldTravelWindow
                 DrawDataCenterMenu();
             }
 
+            DrawReturnButton(unit);
             UpdateTravelAttempt();
         }
+
         finally
         {
             fontScope?.Dispose();
@@ -555,6 +557,50 @@ internal sealed unsafe class WorldTravelWindow
             menuOpen = false;
             ClickWorld(worldId);
         }
+    }
+
+    /// <summary>
+    /// 「返回」按钮：放在「服务器信息 · 原始服务器」名称右侧。
+    /// 已经在原始服务器时整颗不画；点了就走与列表行相同的原生回调链路回到 home 服。
+    /// </summary>
+    private void DrawReturnButton(AtkUnitBase* unit)
+    {
+        var home = HomeWorld();
+        if (home == 0) return;
+        if (Services.PlayerState.CurrentWorld.RowId == home) return;
+
+        var scale = config.UiScale > 0f ? config.UiScale : 1f;
+        var root = unit->RootNode;
+        var min = new Vector2(
+            root->ScreenX + 160 * scale + config.ReturnOffsetX * scale,
+            root->ScreenY + 58 * scale + config.ReturnOffsetY * scale);
+        var size = new Vector2(56 * scale, 22 * scale);
+
+        ImGui.SetNextWindowPos(min);
+        ImGui.SetNextWindowSize(size);
+
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowMinSize, new Vector2(1, 1));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(0, 0));
+
+        if (ImGui.Begin("###DCGroupReturn", OverlayFlags))
+        {
+            var hovered = ImGui.IsMouseHoveringRect(min, min + size);
+            var clicked = ImGui.InvisibleButton("##return", size);
+            var draw = ImGui.GetWindowDrawList();
+
+            draw.AddRectFilled(min, min + size, ImGui.ColorConvertFloat4ToU32(hovered ? BarFillHover : BarFill));
+            draw.AddRect(min, min + size, ImGui.ColorConvertFloat4ToU32(RowBorder));
+
+            var label = "返回";
+            var textSize = ImGui.CalcTextSize(label);
+            draw.AddText(new Vector2(min.X + (size.X - textSize.X) * 0.5f, min.Y + (size.Y - textSize.Y) * 0.5f),
+                ImGui.ColorConvertFloat4ToU32(RowText), label);
+
+            if (clicked && !modalOpen) SelectWorld(WorldData.GetName(home));
+        }
+
+        ImGui.End();
+        ImGui.PopStyleVar(2);
     }
 
     /// <summary>原始服务器（角色创建时所在服）。原生窗口把它标成房子图标。</summary>
