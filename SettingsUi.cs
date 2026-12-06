@@ -72,6 +72,16 @@ internal sealed class SettingsUi
             changed = true;
         }
 
+        var useNativeIcons = config.UseNativeIcons;
+        if (ImGui.Checkbox("行内图标用原生贴图", ref useNativeIcons))
+        {
+            config.UseNativeIcons = useNativeIcons;
+            changed = true;
+        }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("关掉时用插件画的矢量图标。原生贴图的 UV 取自 addon 的 ULD part，\n取错会画成别的图案；贴图信息见 %APPDATA%\\XIVLauncherCN\\DCGroup-icons.txt");
+
         ImGui.Separator();
         ImGui.TextUnformatted("「返回」按钮微调");
 
@@ -108,6 +118,7 @@ internal sealed class SettingsUi
             config.ComboWidthOffset = 0f;
             config.UiScale = 0f;
             config.UseGameFont = false;
+            config.UseNativeIcons = false;
             config.ReturnOffsetX = 0f;
             config.ReturnOffsetY = 0f;
             changed = true;

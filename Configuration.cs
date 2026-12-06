@@ -66,6 +66,13 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>「返回」按钮的垂直微调（UI 单位）。</summary>
     public float ReturnOffsetY { get; set; }
 
+    /// <summary>
+    /// true = 服务器行左侧的「当前服 / 原始服」图标直接画 addon 自己的原生贴图（实验）；
+    /// false = 用插件画的矢量图标。原生贴图的 UV 依赖 ULD 里的 part 坐标，取错就会画成
+    /// 别的图案，因此默认关闭。
+    /// </summary>
+    public bool UseNativeIcons { get; set; }
+
     [JsonIgnore] private IDalamudPluginInterface PluginInterface { get; set; } = null!;
 
     public void Initialize(IDalamudPluginInterface pluginInterface) => PluginInterface = pluginInterface;

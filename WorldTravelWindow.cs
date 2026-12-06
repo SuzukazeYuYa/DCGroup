@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Text;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
@@ -88,6 +89,12 @@ internal sealed unsafe class WorldTravelWindow
 
     /// <summary>游戏字体（Axis）在 100% 下的字号，实际字号 = 该值 × 缩放比。</summary>
     private const float BaseGameFontSize = 20f;
+
+    /// <summary>
+    /// 字号相对卫月默认字号的收缩系数。按基线 1:1 画出来比原生文字略大，
+    /// 0.85 是实测观感最接近原生的值（可用 <c>/dcgroup fontscale</c> 写死覆盖）。
+    /// </summary>
+    internal const float FontScale = 0.85f;
 
     private IFontHandle? gameFont;
     private IFontHandle? defaultFont;
@@ -184,8 +191,9 @@ internal sealed unsafe class WorldTravelWindow
     /// <summary>
     /// 按当前缩放重建字体：默认字体与 Axis 字体都建在与缩放匹配的像素字号上，
     /// 这样 140% / 80% 下文字和行高一起变大变小，也不会靠插值拉伸导致发糊。
-    /// 基线字号直接取首帧 <c>ImGui.GetFontSize()</c>（卫月默认字号，实测 19px），
+    /// 基线字号取首帧 <c>ImGui.GetFontSize()</c>（卫月默认字号，实测 19px），
     /// **不要**再除以 GlobalScale——那会把基线从 19 算成 16.5，文字反而变小。
+    /// 再乘 <see cref="FontScale"/> 收一点：按基线画出来比原生文字略大。
     /// </summary>
     private void EnsureFonts(AtkUnitBase* unit)
     {
@@ -196,7 +204,7 @@ internal sealed unsafe class WorldTravelWindow
         }
 
         // 字号的半像素粒度：缩放变化小于 0.5px 时不重建，避免每帧重建字体。
-        var target = MathF.Round(baseFontPx * uiScale * 2f) / 2f;
+        var target = MathF.Round(baseFontPx * FontScale * uiScale * 2f) / 2f;
         if (defaultFont != null && MathF.Abs(target - builtFontPx) < 0.26f) return;
 
         try
@@ -851,17 +859,107 @@ internal sealed unsafe class WorldTravelWindow
 
     /// <summary>
     /// 原生图标只解一次：从 addon 自己的 image 节点 10（定位针）/ 15（房子）取出贴图。
-    /// 取不到就退回矢量绘制，所以这里失败不影响功能。
+    /// 配置里关掉时直接走矢量；取不到也退回矢量，所以这里失败不影响功能。
     /// </summary>
     private void ResolveNativeIcons(AtkUnitBase* unit)
     {
         if (iconResolved) return;
         iconResolved = true;
 
+        // 不管开不开原生图标都写一份贴图探针：UV 取错时只能靠它对照 ULD 里的真实坐标。
+        WriteIconProbe(unit);
+
+        if (!Plugin.Config.UseNativeIcons)
+        {
+            pinIconReady = false;
+            homeIconReady = false;
+            Services.Log.Information("[DCGroup] 原生图标已关闭，使用矢量图标（设置里可开启实验项）。");
+            return;
+        }
+
         pinIconReady = TryGetNodeImage(unit, 10, out pinTex, out pinUv0, out pinUv1);
         homeIconReady = TryGetNodeImage(unit, 15, out homeTex, out homeUv0, out homeUv1);
         Services.Log.Information(
             $"[DCGroup] 原生图标：定位针={(pinIconReady ? "已取到" : "取不到，用矢量代替")}，房子={(homeIconReady ? "已取到" : "取不到，用矢量代替")}");
+    }
+
+    /// <summary>
+    /// 把所有 image 节点的贴图信息写到 <c>%APPDATA%\XIVLauncherCN\DCGroup-icons.txt</c>：
+    /// 节点 id、尺寸、part 序号、part 的 U/V/W/H、资产 id、贴图实际宽高，以及按当前算法算出的 UV。
+    /// 坐标对不上时直接改这里的数字即可推出正确 UV，不用反复试。
+    /// </summary>
+    private static void WriteIconProbe(AtkUnitBase* unit)
+    {
+        try
+        {
+            var manager = &unit->UldManager;
+            var sb = new StringBuilder();
+            sb.AppendLine($"addon=WorldTravelSelect scale={unit->Scale:0.###} nodes={manager->NodeListCount}");
+            sb.AppendLine("id  size  partId/partCount  part(U,V,W,H)  asset  texWxH  uv0  uv1");
+
+            for (var i = 0; i < manager->NodeListCount; i++)
+            {
+                var node = manager->NodeList[i];
+                if (node == null || node->Type != NodeType.Image) continue;
+
+                var image = (AtkImageNode*)node;
+                var parts = image->PartsList;
+                var size = $"{node->Width:0}x{node->Height:0}";
+
+                if (parts == null || parts->Parts == null)
+                {
+                    sb.AppendLine($"{node->NodeId,-4}{size,-7}parts=null");
+                    continue;
+                }
+
+                var partId = image->PartId;
+                if (partId >= parts->PartCount)
+                {
+                    sb.AppendLine($"{node->NodeId,-4}{size,-7}partId={partId} 越界({parts->PartCount})");
+                    continue;
+                }
+
+                var part = parts->Parts[partId];
+                var asset = part.UldAsset;
+                var assetId = asset == null ? 0u : asset->Id;
+                var kernel = asset == null ? null : asset->AtkTexture.GetKernelTexture();
+                var texW = kernel == null ? 0f : kernel->ActualWidth;
+                var texH = kernel == null ? 0f : kernel->ActualHeight;
+
+                var uv0 = texW > 0f && texH > 0f
+                    ? new Vector2(part.U / texW, part.V / texH)
+                    : Vector2.Zero;
+                var uv1 = texW > 0f && texH > 0f
+                    ? new Vector2((part.U + part.Width) / texW, (part.V + part.Height) / texH)
+                    : Vector2.One;
+
+                sb.AppendLine(
+                    $"{node->NodeId,-4}{size,-7}{partId}/{parts->PartCount,-4} " +
+                    $"({part.U},{part.V},{part.Width},{part.Height})  {assetId}  {texW:0}x{texH:0}  " +
+                    $"uv0=({uv0.X:0.####},{uv0.Y:0.####}) uv1=({uv1.X:0.####},{uv1.Y:0.####})");
+
+                // 同一张贴图里常排着整排图标：把该 parts 表里的每一项都列出来，
+                // 这样即使 PartId 指错了，也能按坐标挑出真正的那一格。
+                if (parts->PartCount <= 64)
+                {
+                    sb.Append("      parts:");
+                    for (uint p = 0; p < parts->PartCount; p++)
+                    {
+                        var item = parts->Parts[p];
+                        var tag = p == partId ? "*" : string.Empty;
+                        sb.Append($" [{p}{tag}]{item.U},{item.V},{item.Width},{item.Height}");
+                    }
+
+                    sb.AppendLine();
+                }
+            }
+
+            IconProbe.Write(sb.ToString());
+        }
+        catch (Exception ex)
+        {
+            Services.Log.Warning($"[DCGroup] 写图标探针失败：{ex.Message}");
+        }
     }
 
     /// <summary>
