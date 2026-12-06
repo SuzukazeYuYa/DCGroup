@@ -42,6 +42,15 @@ public sealed class Plugin : IDalamudPlugin
             Config.Save();
         }
 
+        // v3 → v4：66 / -20 已经被写进代码作为基线，配置偏移回归 0 / 0。
+        if (Config.Version < 4)
+        {
+            Config.ReturnOffsetX = 0f;
+            Config.ReturnOffsetY = 0f;
+            Config.Version = 4;
+            Config.Save();
+        }
+
         window = new WorldTravelWindow(Config, pluginInterface.UiBuilder.FontAtlas);
         settings = new SettingsUi(Config);
 

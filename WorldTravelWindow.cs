@@ -401,8 +401,8 @@ internal sealed unsafe class WorldTravelWindow
 
         var unit = config.UiScale > 0f ? config.UiScale : 1f;
         var itemHeight = 24 * unit;
-        var labels = new List<string> { "全部大区" };
-        labels.AddRange(WorldData.Groups.Select(g => $"{g.Name}（{g.WorldIds.Count}）"));
+        var labels = new List<string> { "全部" };
+        labels.AddRange(WorldData.Groups.Select(g => g.Name));
 
         var menuMin = new Vector2(headerMin.X, headerMin.Y + headerSize.Y + 2 * unit);
         // 菜单宽度与选择条完全一致（不再放大到 150），视觉上像被选择条拉出来的。
@@ -460,7 +460,7 @@ internal sealed unsafe class WorldTravelWindow
     }
 
     private string CurrentDataCenterName() =>
-        config.SelectedDataCenter == 0 ? "全部大区" : WorldData.FindGroup(config.SelectedDataCenter)?.Name ?? "全部大区";
+        config.SelectedDataCenter == 0 ? "全部" : WorldData.FindGroup(config.SelectedDataCenter)?.Name ?? "全部";
 
     private void DrawWorldRows(Vector2 listMin, Vector2 listMax)
     {
@@ -597,6 +597,8 @@ internal sealed unsafe class WorldTravelWindow
             min = new Vector2(root->ScreenX + 160 * scale, root->ScreenY + 72 * scale);
         }
 
+        // 已实测对准的基线位置；配置里的偏移是在这个基线上做微调，所以默认值就是 0 / 0。
+        min += new Vector2(66f, -20f) * scale;
         min += new Vector2(config.ReturnOffsetX, config.ReturnOffsetY) * scale;
 
         ImGui.SetNextWindowPos(min);

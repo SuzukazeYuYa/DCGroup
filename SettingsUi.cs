@@ -101,8 +101,8 @@ internal sealed class SettingsUi
             config.ComboWidth = 120f;
             config.UiScale = 0f;
             config.UseGameFont = false;
-            config.ReturnOffsetX = 66f;
-            config.ReturnOffsetY = -20f;
+            config.ReturnOffsetX = 0f;
+            config.ReturnOffsetY = 0f;
             changed = true;
         }
 
