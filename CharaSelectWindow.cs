@@ -24,7 +24,7 @@ internal sealed unsafe class CharaSelectWindow
 {
     internal const string AddonName = "_CharaSelectWorldServer";
 
-    /// <summary>整窗根节点：隐藏它即可把原生窗口连同列表一起藏起来。</summary>
+    /// <summary>整窗根节点 Id：只用来量几何，不再做隐藏。</summary>
     private const uint RootNodeId = 1;
 
     /// <summary>列表组件候选节点：5 是当前布局的服务器列表，6 / 4 是其它状态下的同位置列表。</summary>
@@ -41,7 +41,8 @@ internal sealed unsafe class CharaSelectWindow
         ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoBringToFrontOnFocus | ImGuiWindowFlags.NoBackground;
 
     // 配色跟游戏内那个窗口保持一致：深蓝底、暖金字、极淡描边。
-    private static readonly Vector4 PanelFill = new(0.055f, 0.062f, 0.086f, 0.90f);
+    // 原生窗口的框体和标题还在，用接近不透明的底色盖住，只留我们这一层。
+    private static readonly Vector4 PanelFill = new(0.055f, 0.062f, 0.086f, 0.97f);
     private static readonly Vector4 PanelBorder = new(0.46f, 0.40f, 0.24f, 0.75f);
     private static readonly Vector4 TitleText = new(0.86f, 0.74f, 0.50f, 1f);
     private static readonly Vector4 RowText = new(0.905f, 0.898f, 0.878f, 1f);
@@ -66,7 +67,7 @@ internal sealed unsafe class CharaSelectWindow
     private readonly List<WorldRow> filtered = [];
 
     private nint owningAddon;
-    private AtkResNode* hiddenRoot;
+    private AtkResNode* hiddenNode;
     private Vector2 rectMin;
     private Vector2 rectSize;
     private Vector2 contentMin;
@@ -86,17 +87,33 @@ internal sealed unsafe class CharaSelectWindow
 
     internal CharaSelectWindow(Configuration config) => this.config = config;
 
-    /// <summary>addon 生命周期：窗口重建/关闭时清缓存并把原生根节点放回来。</summary>
+    /// <summary>
+    /// addon 生命周期：这里**不调用任何原生函数**。
+    /// 事件回调是在游戏自己的 AtkEvent 派发里进来的，此时节点可能正在销毁或重建，
+    /// 对缓存指针调 <c>ToggleVisibility</c> 会直接 0xC0000005 崩游戏（已实测）。
+    /// 恢复显示统一放到每帧 <see cref="Draw"/> 里，用当场取到的指针做。
+    /// </summary>
     internal void OnAddonEvent(AddonEvent type, AddonArgs args)
     {
-        if (type is AddonEvent.PreHide or AddonEvent.PreFinalize)
+        switch (type)
         {
-            Restore();
-            if (type == AddonEvent.PreFinalize) ResetState();
-            return;
-        }
+            case AddonEvent.PostSetup:
+            case AddonEvent.PostOpen:
+                ResetState();
+                break;
 
-        if (type is AddonEvent.PostSetup or AddonEvent.PostOpen) ResetState();
+            case AddonEvent.PreHide:
+            case AddonEvent.PreFinalize:
+                // 只丢缓存，不碰节点：窗口关掉后节点状态由游戏自己处理，下次打开是新的节点树。
+                hiddenNode = null;
+                owningAddon = 0;
+                allWorlds.Clear();
+                filtered.Clear();
+                pendingWorldId = 0;
+                menuOpen = false;
+                scroll = 0f;
+                break;
+        }
     }
 
     private void ResetState()
@@ -110,33 +127,50 @@ internal sealed unsafe class CharaSelectWindow
         filtered.Clear();
     }
 
-    /// <summary>把被隐藏的原生根节点恢复显示（窗口关闭、关开关、卸载时调用）。</summary>
+    /// <summary>
+    /// 把原生列表节点恢复显示。只在插件卸载、或关闭总开关时调用，
+    /// 并且用「当场取到的 addon 指针」重新找节点，绝不复用缓存的旧指针。
+    /// </summary>
     internal void Restore()
     {
-        if (hiddenRoot == null) return;
-        if (!hiddenRoot->IsVisible()) hiddenRoot->ToggleVisibility(true);
-        hiddenRoot = null;
+        hiddenNode = null;
+
+        try
+        {
+            var unit = (AtkUnitBase*)(nint)Services.GameGui.GetAddonByName(AddonName);
+            if (unit == null || !unit->IsVisible || unit->RootNode == null) return;
+
+            var list = FindListNode(unit);
+            if (list != null) list->ToggleVisibility(true);
+        }
+        catch (Exception ex)
+        {
+            Services.Log.Error(ex, "[DCGroup] 恢复原生服务器列表失败");
+        }
     }
 
     internal void Draw()
     {
+        var unit = (AtkUnitBase*)(nint)Services.GameGui.GetAddonByName(AddonName);
+        var alive = unit != null && unit->IsVisible && unit->RootNode != null;
+
         if (!config.EnableCharaSelect)
         {
-            Restore();
+            // 关掉开关时把原生窗口放出来（窗口没开着就什么都不做）。
+            if (alive) Restore();
             return;
         }
 
-        var unit = (AtkUnitBase*)(nint)Services.GameGui.GetAddonByName(AddonName);
-        if (unit == null || !unit->IsVisible || unit->RootNode == null)
+        if (!alive)
         {
-            Restore();
+            hiddenNode = null;
             return;
         }
 
         if (owningAddon != (nint)unit)
         {
             // 窗口重建：旧指针可能已释放，只丢弃不触碰。
-            hiddenRoot = null;
+            hiddenNode = null;
             ResetState();
             owningAddon = (nint)unit;
         }
@@ -147,7 +181,7 @@ internal sealed unsafe class CharaSelectWindow
 
         if (!ReadWorlds(unit)) return;
 
-        HideNativeRoot(unit);
+        HideNativeList(unit);
         UpdatePending(unit);
 
         if (ImGui.IsKeyPressed(ImGuiKey.Escape))
@@ -219,17 +253,51 @@ internal sealed unsafe class CharaSelectWindow
         scroll = 0f;
     }
 
-    /// <summary>隐藏原生根节点（整窗），后续所有绘制由插件接管。</summary>
-    private void HideNativeRoot(AtkUnitBase* unit)
+    /// <summary>
+    /// 把原生列表节点藏起来。
+    /// 注意：**不要隐藏整窗根节点**——实测那样会让 addon 自己的事件派发踩空指针
+    /// （<c>AddonVirtualTable.OnAddonReceiveEvent → 原生 ReceiveEvent</c>，0xC0000005，RAX=0）。
+    /// 只隐藏列表组件节点，和游戏内跨界传送窗口的做法一致，且原生窗口结构保持完整。
+    /// </summary>
+    private void HideNativeList(AtkUnitBase* unit)
     {
-        if (hiddenRoot != null) return;
+        if (hiddenNode != null) return;
 
-        var root = FindNode(unit, RootNodeId);
-        if (root == null) root = unit->RootNode;
-        if (root == null) return;
+        var node = FindListNode(unit);
+        if (node == null) return;
 
-        hiddenRoot = root;
-        if (root->IsVisible()) root->ToggleVisibility(false);
+        hiddenNode = node;
+        node->ToggleVisibility(false);
+        Services.Log.Information($"[DCGroup] 角色选择：已隐藏原生列表节点 {node->NodeId}");
+    }
+
+    /// <summary>找列表组件对应的节点（节点 5 为主，取不到就在同类型组件里找）。</summary>
+    private static AtkResNode* FindListNode(AtkUnitBase* unit)
+    {
+        foreach (var nodeId in ListNodeCandidates)
+        {
+            var node = FindNode(unit, nodeId);
+            if (node == null) continue;
+
+            var list = unit->GetComponentListById(nodeId);
+            if (list != null && list->ListLength > 0) return node;
+        }
+
+        // 兜底：扫第一个「有内容」的 List 组件节点。
+        var uld = &unit->UldManager;
+        for (var i = 0; i < uld->NodeListCount; i++)
+        {
+            var node = uld->NodeList[i];
+            if (node == null || node->Type != NodeType.Component) continue;
+
+            var component = ((AtkComponentNode*)node)->Component;
+            if (component == null || component->GetComponentType() != ComponentType.List) continue;
+
+            var list = (AtkComponentList*)component;
+            if (list->ListLength > 0) return node;
+        }
+
+        return null;
     }
 
     private static AtkResNode* FindNode(AtkUnitBase* unit, uint nodeId)
