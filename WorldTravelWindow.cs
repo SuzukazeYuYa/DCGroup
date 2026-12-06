@@ -53,6 +53,9 @@ internal sealed unsafe class WorldTravelWindow
     private static readonly Vector4 MenuFill = new(0.06f, 0.06f, 0.08f, 0.80f);
     private static readonly Vector4 MenuItemHover = new(1f, 1f, 1f, 0.12f);
 
+    /// <summary>标题条与服务器行共用的文字左边距：箭头宽度 + 内缩，保证两处文字左缘对齐。</summary>
+    private static float TextInset(float unit) => 18 * unit + 8 * unit;
+
     private readonly Configuration config;
     private readonly IFontHandle gameFont;
 
@@ -334,8 +337,7 @@ internal sealed unsafe class WorldTravelWindow
 
             var label = CurrentDataCenterName();
             var textSize = ImGui.CalcTextSize(label);
-            var textX = headerMin.X + arrowW + (midW - textSize.X) * 0.5f;
-            draw.AddText(new Vector2(textX, headerMin.Y + (headerSize.Y - textSize.Y) * 0.5f),
+            draw.AddText(new Vector2(headerMin.X + TextInset(unit), headerMin.Y + (headerSize.Y - textSize.Y) * 0.5f),
                 ImGui.ColorConvertFloat4ToU32(RowText), label);
 
             var cy = headerMin.Y + headerSize.Y * 0.5f;
@@ -509,7 +511,7 @@ internal sealed unsafe class WorldTravelWindow
 
         ImGui.InvisibleButton($"##hdr{name}", new Vector2(width, height));
         var draw = ImGui.GetWindowDrawList();
-        draw.AddText(new Vector2(origin.X + 6 * unit, origin.Y + 2 * unit),
+        draw.AddText(new Vector2(origin.X + TextInset(unit), origin.Y + 2 * unit),
             ImGui.ColorConvertFloat4ToU32(HeaderText), name);
     }
 
@@ -533,13 +535,10 @@ internal sealed unsafe class WorldTravelWindow
         else if (hovered) draw.AddRectFilled(min, max, ImGui.ColorConvertFloat4ToU32(RowFillHover));
         else if (RowFill.W > 0f) draw.AddRectFilled(min, max, ImGui.ColorConvertFloat4ToU32(RowFill));
 
-        draw.AddLine(new Vector2(min.X + 4 * unit, max.Y - 1 * unit),
-            new Vector2(max.X - 4 * unit, max.Y - 1 * unit),
-            ImGui.ColorConvertFloat4ToU32(RowBorder), 1f);
-
         var name = WorldData.GetName(worldId);
         var textSize = ImGui.CalcTextSize(name);
-        draw.AddText(new Vector2(min.X + (width - textSize.X) * 0.5f, min.Y + (rowH - textSize.Y) * 0.5f),
+        // 与标题条文字同一个左边距，形成一条整齐的文字列。
+        draw.AddText(new Vector2(min.X + TextInset(unit), min.Y + (rowH - textSize.Y) * 0.5f),
             ImGui.ColorConvertFloat4ToU32(isCurrent ? RowTextDim : RowText), name);
 
         if (clicked && !isCurrent && !modalOpen)
