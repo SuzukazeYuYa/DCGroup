@@ -84,7 +84,25 @@ internal sealed unsafe class WorldTravelWindow
     private static float RowTextShift() => ImGui.CalcTextSize("国").X * 0.5f;
 
     private readonly Configuration config;
-    private readonly IFontHandle gameFont;
+    private readonly IFontAtlas fontAtlas;
+
+    /// <summary>国服 100% UI 缩放下的 addon 根节点宽度（实测 780）；用它反推当前缩放比。</summary>
+    private const float BaseRootWidth = 780f;
+
+    /// <summary>游戏字体（Axis）在 100% 下的字号，实际字号 = 该值 × 缩放比。</summary>
+    private const float BaseGameFontSize = 20f;
+
+    private IFontHandle? gameFont;
+    private IFontHandle? defaultFont;
+
+    /// <summary>当前这一帧的 UI 缩放比：1.0 = 游戏 UI 缩放 100%。</summary>
+    private float uiScale = 1f;
+
+    /// <summary>卫月默认字体在缩放 1.0 下的字号，首帧取一次，避免被自己 push 的字体带偏。</summary>
+    private float baseFontPx;
+
+    /// <summary>已建好的字体像素字号，用于判断是否需要重建（缩放变了才重建）。</summary>
+    private float builtFontPx = -1f;
 
     private AtkComponentList* list;
     private AtkResNode* hiddenNode;
@@ -98,6 +116,9 @@ internal sealed unsafe class WorldTravelWindow
     private int[] pendingCandidates = [];
     private int pendingStep;
     private int pendingWaitFrames;
+
+    /// <summary>缩放比是为哪个 addon 实例解出来的；换窗口就重解一次。</summary>
+    private nint scaleResolvedFor;
 
     /// <summary>大区选择区（点一下弹出菜单），位置与尺寸每帧重算，供菜单定位。</summary>
     private Vector2 headerMin;
@@ -113,8 +134,107 @@ internal sealed unsafe class WorldTravelWindow
     internal WorldTravelWindow(Configuration config, IFontAtlas fontAtlas)
     {
         this.config = config;
-        // 用游戏字体（Axis）画文字，这是“像原生”最关键的一步。
-        gameFont = fontAtlas.NewGameFontHandle(new GameFontStyle(GameFontFamily.Axis, 20f));
+        this.fontAtlas = fontAtlas;
+        // 字体按缩放比动态重建（见 EnsureFonts）：100% 用 Axis 20 号，与原生一致且不会发糊。
+    }
+
+    /// <summary>
+    /// 当前 UI 缩放比。<c>config.UiScale</c> 有值时以它为准（手动校准），
+    /// 否则用 addon 根节点宽度 ÷ 100% 下的宽度反推——游戏 UI 缩放在 60%–200% 之间变化时，
+    /// 节点坐标与尺寸会按同一比例放大，所以这个比值就是「该乘多少」。
+    /// </summary>
+    private float ResolveScale(AtkUnitBase* unit)
+    {
+        if (config.UiScale > 0f) return config.UiScale;
+
+        var root = unit->RootNode;
+        var width = root == null ? 0f : root->GetWidth();
+        if (width < 100f) return 1f;
+
+        return Math.Clamp(width / BaseRootWidth, 0.5f, 2.5f);
+    }
+
+    /// <summary>
+    /// 按当前缩放重建字体：默认字体与 Axis 字体都建在与缩放匹配的像素字号上，
+    /// 这样 140% / 80% 下文字和行高一起变大变小，也不会靠插值拉伸导致发糊。
+    /// 字号 = 100% 下的字号 × 缩放比；100% 下的字号由卫月默认字号除以 GlobalScale 得到，
+    /// 两种「GlobalScale 是否跟随游戏 UI 缩放」的假设下都能算出同一目标值。
+    /// </summary>
+    private void EnsureFonts(AtkUnitBase* unit)
+    {
+        if (baseFontPx <= 0f)
+        {
+            var global = ImGuiHelpers.GlobalScale > 0f ? ImGuiHelpers.GlobalScale : 1f;
+            baseFontPx = ImGui.GetFontSize() / global;
+            if (baseFontPx <= 0f) baseFontPx = 17f;
+        }
+
+        // 字号的半像素粒度：缩放变化小于 0.5px 时不重建，避免每帧重建字体。
+        var target = MathF.Round(baseFontPx * uiScale * 2f) / 2f;
+        if (defaultFont != null && MathF.Abs(target - builtFontPx) < 0.26f) return;
+
+        try
+        {
+            defaultFont?.Dispose();
+            defaultFont = fontAtlas.NewDelegateFontHandle(e => e.OnPreBuild(
+                tk => tk.AddDalamudDefaultFont(target, null)));
+        }
+        catch (Exception ex)
+        {
+            // 建字体失败就退回卫月默认字体（文字不随缩放变大，但界面仍然可用）。
+            defaultFont = null;
+            builtFontPx = -1f;
+            Services.Log.Error(ex, "[DCGroup] 按缩放构建默认字体失败，退回卫月默认字体");
+            return;
+        }
+
+        var gameTarget = BaseGameFontSize * uiScale;
+        try
+        {
+            gameFont?.Dispose();
+            gameFont = fontAtlas.NewGameFontHandle(new GameFontStyle(GameFontFamily.Axis, gameTarget));
+        }
+        catch (Exception ex)
+        {
+            // Axis 只支持固定几档字号，越界时退回 100% 的字号，保证不因缩放把功能弄崩。
+            gameFont?.Dispose();
+            gameFont = fontAtlas.NewGameFontHandle(new GameFontStyle(GameFontFamily.Axis, BaseGameFontSize));
+            Services.Log.Debug(ex, $"[DCGroup] Axis {gameTarget:0} 号字体不可用，退回 {BaseGameFontSize}");
+        }
+
+        builtFontPx = target;
+        Services.Log.Debug($"[DCGroup] 界面缩放 uiScale={uiScale:0.00} 字体={target:0.0}px");
+    }
+
+    /// <summary>缩放诊断：每次开窗写一份，缩放异常时用户可以直接把这个文件发回来。</summary>
+    private void WriteScaleProbe(AtkUnitBase* unit)
+    {
+        try
+        {
+            var root = unit->RootNode;
+            var label = FindNodeById(unit, 19);
+            var lobby = AgentWorldTravel.Instance();
+            var lines = new[]
+            {
+                $"time        = {DateTime.Now:yyyy-MM-dd HH:mm:ss}",
+                $"root        = {(root == null ? "null" : $"{root->GetWidth():0.#}x{root->GetHeight():0.#}")}",
+                $"label19     = {(label == null ? "null" : $"{label->GetWidth():0.#}x{label->GetHeight():0.#}")}",
+                $"listRect    = {cachedSize.X:0.#}x{cachedSize.Y:0.#} @ {cachedMin.X:0.#},{cachedMin.Y:0.#}",
+                $"uiScale     = {uiScale:0.000}（{(config.UiScale > 0f ? "配置写死" : "按根节点宽度反推")}）",
+                $"globalScale = {ImGuiHelpers.GlobalScale:0.000}",
+                $"defaultFont = {ImGui.GetFontSize():0.0}px，基线 {baseFontPx:0.0}px，目标 {builtFontPx:0.0}px",
+                $"gameFont    = {(gameFont != null && gameFont.Available ? "可用" : "不可用")}，UseGameFont={config.UseGameFont}",
+                $"window      = {ImGui.GetIO().DisplaySize.X:0}x{ImGui.GetIO().DisplaySize.Y:0}",
+                $"agentHome   = {(lobby == null || lobby->HomeWorldId == null ? 0 : *lobby->HomeWorldId)}",
+            };
+            File.WriteAllLines(Path.Combine(
+                Path.GetDirectoryName(AddonDump.FilePath) ?? ".",
+                "DCGroup-scale.txt"), lines);
+        }
+        catch (Exception ex)
+        {
+            Services.Log.Debug(ex, "[DCGroup] 缩放诊断写入失败");
+        }
     }
 
     internal void OnAddonEvent(AddonEvent type, AddonArgs args)
@@ -218,13 +338,26 @@ internal sealed unsafe class WorldTravelWindow
         var (min, size) = MeasureList(unit, list);
         if (size.X < 8 || size.Y < 8) return;
 
+        // 缩放比每个窗口只解一次（同一个窗口开着时不会中途改 UI 缩放）；
+// 根节点宽度还没建好（<100）时先不解，等下一帧。
+        if (scaleResolvedFor != (nint)unit && unit->RootNode is not null && unit->RootNode->GetWidth() >= 100f)
+        {
+            uiScale = ResolveScale(unit);
+            scaleResolvedFor = (nint)unit;
+        }
+
+        EnsureFonts(unit);
+
         // 确认框（SelectYesno）是模态的：只要开着，标题条与所有服务器行都不再响应点击，
         // 否则会出现“确认框还在、背景条目却能点”的情况。
         modalOpen = ConfirmationOpen();
         if (modalOpen) menuOpen = false;
 
-        // 游戏字体只有在开了配置项、且字号与 ImGui 缩放匹配时才清晰，默认用 ImGui 自带字体避免发糊。
-        var fontScope = config.UseGameFont && gameFont.Available ? gameFont.Push() : null;
+        // 字体已按缩放建好（Axis 20 × 缩放），选哪套只影响字形，不影响大小。
+        IFontHandle? chosenFont = config.UseGameFont && gameFont != null && gameFont.Available
+            ? gameFont
+            : defaultFont;
+        var fontScope = chosenFont != null && chosenFont.Available ? chosenFont.Push() : null;
         try
         {
             if (config.NativeList && config.FilterNativeList)
@@ -249,7 +382,7 @@ internal sealed unsafe class WorldTravelWindow
                 // 稳定分支：隐藏原生列表，按当前分组自绘同样条数的行，点击走已验证的回调下标。
                 HideNativeList(list);
                 DrawDataCenterSelector(min);
-                var unitScale = config.UiScale > 0f ? config.UiScale : 1f;
+                var unitScale = uiScale;
                 var rowsMin = new Vector2(min.X, headerMin.Y + headerSize.Y + 2 * unitScale);
                 DrawWorldRows(rowsMin, min + size);
                 DrawDataCenterMenu();
@@ -268,26 +401,27 @@ internal sealed unsafe class WorldTravelWindow
         {
             dumpedForThisOpen = true;
             AddonDump.AutoWrite(unit);
+            WriteScaleProbe(unit);
         }
     }
 
     /// <summary>
-    /// 取列表可视区几何。节点 <c>ScreenX/ScreenY</c> 是屏幕像素，1:1 换算即可；
+    /// 取列表可视区几何。节点 <c>ScreenX/ScreenY/GetWidth/GetHeight</c> 已经是当前缩放下的屏幕像素
+    /// （游戏 UI 缩放会同时放大坐标与尺寸），所以这里**不再乘缩放比**——再乘一次就会翻倍偏移。
     /// 隐藏状态下 <c>ListWidth/ListHeight/ItemHeight</c> 全是废值（国服实测 0x0 / 1x1），
-    /// 所以尺寸只认节点自身的 <c>GetWidth/GetHeight</c>，行高用固定值。
+    /// 所以尺寸只认节点自身的 <c>GetWidth/GetHeight</c>，行高由插件按缩放自己算。
     /// </summary>
     private (Vector2 Min, Vector2 Size) MeasureList(AtkUnitBase* unit, AtkComponentList* component)
     {
         var owner = (AtkResNode*)component->OwnerNode;
         var root = unit->RootNode;
-        var factor = config.UiScale > 0f ? config.UiScale : 1f;
 
         var hasScreen = owner->ScreenX != 0 || owner->ScreenY != 0;
         var absX = hasScreen ? owner->ScreenX : unit->X + (owner->ScreenX - root->ScreenX);
         var absY = hasScreen ? owner->ScreenY : unit->Y + (owner->ScreenY - root->ScreenY);
 
-        cachedMin = new Vector2(absX, absY) * factor;
-        cachedSize = new Vector2(owner->GetWidth(), owner->GetHeight()) * factor;
+        cachedMin = new Vector2(absX, absY);
+        cachedSize = new Vector2(owner->GetWidth(), owner->GetHeight());
         return (cachedMin, cachedSize);
     }
 
@@ -320,13 +454,13 @@ internal sealed unsafe class WorldTravelWindow
     /// 原生列表模式下的标题条锚点：贴着「服务器列表」文字标签（节点 19）的右边缘，
     /// 高度与标签行对齐。这样既不盖标签，也不压列表第一行。
     /// </summary>
-    private static Vector2 HeaderAnchorForNativeList(AtkUnitBase* unit, Vector2 listMin)
+    private Vector2 HeaderAnchorForNativeList(AtkUnitBase* unit, Vector2 listMin)
     {
         var label = FindNodeById(unit, 19);
         if (label == null || label->GetWidth() < 8f)
-            return new Vector2(listMin.X + 210f, listMin.Y - 26f);
+            return new Vector2(listMin.X + 210f * uiScale, listMin.Y - 26f * uiScale);
 
-        return new Vector2(label->ScreenX + label->GetWidth() + 16f, label->ScreenY - 2f);
+        return new Vector2(label->ScreenX + label->GetWidth() + 16f * uiScale, label->ScreenY - 2f * uiScale);
     }
 
     /// <summary>
@@ -335,7 +469,7 @@ internal sealed unsafe class WorldTravelWindow
     /// </summary>
     private void DrawDataCenterSelector(Vector2 anchorMin)
     {
-        var unit = config.UiScale > 0f ? config.UiScale : 1f;
+        var unit = uiScale;
         headerSize = new Vector2(ClampComboWidth(BaseComboWidth + config.ComboWidthOffset) * unit, 24 * unit);
         headerMin = new Vector2(
             anchorMin.X + config.ComboOffsetX * unit,
@@ -425,7 +559,7 @@ internal sealed unsafe class WorldTravelWindow
             return;
         }
 
-        var unit = config.UiScale > 0f ? config.UiScale : 1f;
+        var unit = uiScale;
         var itemHeight = 24 * unit;
         var labels = new List<string> { "全部" };
         labels.AddRange(WorldData.Groups.Select(g => g.Name));
@@ -521,7 +655,7 @@ internal sealed unsafe class WorldTravelWindow
 
     private void DrawRowList()
     {
-        var unit = config.UiScale > 0f ? config.UiScale : 1f;
+        var unit = uiScale;
         var rowH = ClampRowHeight(BaseRowHeight + config.RowHeightOffset) * unit;
         var currentWorld = Services.PlayerState.CurrentWorld.RowId;
         var showHeaders = config.SelectedDataCenter == 0;
@@ -603,7 +737,7 @@ internal sealed unsafe class WorldTravelWindow
         if (home == 0) return;
         if (Services.PlayerState.CurrentWorld.RowId == home) return;
 
-        var scale = config.UiScale > 0f ? config.UiScale : 1f;
+        var scale = uiScale;
         var size = new Vector2(56 * scale, 22 * scale);
 
         // 锚点：节点 13 是「原始服务器」名称那一行的文字条（右对齐显示 home 服名）。
