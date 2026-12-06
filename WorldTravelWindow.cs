@@ -133,13 +133,6 @@ internal sealed unsafe class WorldTravelWindow
         if (list == null) list = ResolveList(unit);
         if (list == null) return;
 
-        // 实验分支：不隐藏、不自绘，交给原生列表，只改写它的数据源。
-        if (config.NativeFilterTest)
-        {
-            RestoreNativeList();
-            return;
-        }
-
         var (min, size) = MeasureList(unit, list);
         if (size.X < 8 || size.Y < 8) return;
 
@@ -411,40 +404,5 @@ internal sealed unsafe class WorldTravelWindow
         config.SelectedDataCenter = dataCenterId;
         config.SelectionInitialized = true;
         config.Save();
-    }
-
-    /// <summary>
-    /// 实验：停用自绘后，把 <c>WorldTranslate</c> 数组的服务器段改写为当前分组的服务器，
-    /// 看原生列表会不会跟着变短。返回一句话结果，供聊天框打印。
-    /// </summary>
-    internal string ApplyNativeFilter()
-    {
-        var unit = (AtkUnitBase*)(nint)Services.GameGui.GetAddonByName(AddonName);
-        if (unit == null || !unit->IsVisible) return "请先打开跨界传送窗口";
-
-        var group = WorldData.FindGroup(config.SelectedDataCenter);
-        if (group == null) return "当前是「全部大区」，请先在窗口里选一个大区";
-
-        var before = WorldTranslate.ReadAll();
-        var listLength = 0;
-        var native = ResolveList(unit);
-        if (native != null) listLength = (int)native->ListLength;
-
-        if (!WorldTranslate.TryGetWorldRange(before, listLength, out var start, out var last))
-            return "取不到 WorldTranslate 的服务器段";
-
-        var names = group.WorldIds.Select(WorldData.GetName).ToArray();
-        var slots = WorldTranslate.ApplyWorldFilter(start, names, last);
-        if (slots < 0) return "取不到 WorldTranslate 数组";
-
-        var after = WorldTranslate.ReadAll();
-        var afterListLength = native == null ? 0 : (int)native->ListLength;
-
-        Services.Log.Information($"[DCGroup] native filter: group={group.Name} slots={slots} " +
-                                 $"listLength {listLength}->{afterListLength} " +
-                                 $"entries='{string.Join("|", after.Where(x => x.Length > 0))}'");
-
-        return $"已改写 {slots} 个槽位（{group.Name}，{names.Length} 台）；" +
-               $"原生 ListLength {listLength}→{afterListLength}。看窗口里是否只剩 {names.Length} 条";
     }
 }
