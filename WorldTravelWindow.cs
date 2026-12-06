@@ -186,7 +186,9 @@ internal sealed unsafe class WorldTravelWindow
                 // 列表保持原生：不隐藏、不自绘，只把条目数与文字改成当前分组。
                 ApplyNativeListFilter(unit);
                 WatchNativeSelection();
-                DrawDataCenterSelector(min);
+
+                // 原生列表铺满整个区域，标题条只能放到「服务器列表」标签右边的空白处。
+                DrawDataCenterSelector(HeaderAnchorForNativeList(unit, min));
                 DrawDataCenterMenu();
             }
             else
@@ -260,12 +262,21 @@ internal sealed unsafe class WorldTravelWindow
     }
 
     /// <summary>
+    /// 原生列表模式下的标题条锚点：贴着「服务器列表」文字标签（节点 19）的右边缘，
+    /// 高度与标签行对齐。这样既不盖标签，也不压列表第一行。
+    /// </summary>
+    private static Vector2 HeaderAnchorForNativeList(AtkUnitBase* unit, Vector2 listMin)
+    {
+        var label = FindNodeById(unit, 19);
+        if (label == null || label->GetWidth() < 8f)
+            return new Vector2(listMin.X + 210f, listMin.Y - 26f);
+
+        return new Vector2(label->ScreenX + label->GetWidth() + 16f, label->ScreenY - 2f);
+    }
+
+    /// <summary>
     /// 大区选择区：画一条“大区：陆行鸟 ▾”的标题条，点一下在下方弹出菜单。
     /// 形状与交互按游戏右键菜单做（悬停高亮、点选生效、ESC/点列表关闭）。
-    /// </summary>
-    /// <summary>
-    /// 大区选择条 + 列表的分层：标题条占列表区域顶部一条 24px，服务器行从它下面开始，
-    /// 这样不会再盖住原生「服务器列表」文字标签。
     /// </summary>
     private void DrawDataCenterSelector(Vector2 listMin)
     {
