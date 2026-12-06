@@ -64,9 +64,12 @@ internal static unsafe class CharaSelectProbe
             if (name.Length == 0) continue;
             visible.Add(name);
 
-            if (!Matches(name)) continue;
-            if (!Dumped.Add(name)) continue;
-            Write(name, unit);
+            if (!Matches(name) || Dumped.Contains(name)) continue;
+
+            // 窗口刚弹出时 RootNode / 节点表还没建好，此时读几何会空引用，等下一轮再说。
+            if (unit->RootNode == null || unit->UldManager.NodeList == null || unit->UldManager.NodeListCount == 0) continue;
+
+            if (Write(name, unit)) Dumped.Add(name);
         }
 
         if (visible.Count > 0) Services.Log.Debug($"[DCGroup] 当前可见窗口：{string.Join(", ", visible)}");
@@ -77,17 +80,21 @@ internal static unsafe class CharaSelectProbe
         || name.Contains("Chara", StringComparison.OrdinalIgnoreCase)
         || name.Contains("Select", StringComparison.OrdinalIgnoreCase);
 
-    private static void Write(string name, AtkUnitBase* unit)
+    private static bool Write(string name, AtkUnitBase* unit)
     {
         try
         {
             var text = BuildLog(name, unit);
+            if (string.IsNullOrEmpty(text)) return false;
+
             Services.Log.Information(text);
             File.WriteAllText(FilePath, text, Encoding.UTF8);
+            return true;
         }
         catch (Exception ex)
         {
             Services.Log.Error(ex, "[DCGroup] 角色选择窗口 dump 失败");
+            return false;
         }
     }
 
@@ -95,19 +102,33 @@ internal static unsafe class CharaSelectProbe
     {
         var log = new StringBuilder();
         log.AppendLine("=== DCGroup 角色选择窗口 dump ===");
-        log.AppendLine($"addon='{name}' ptr=0x{(nint)unit:X} visible={unit->IsVisible} ready={unit->IsReady}");
-        log.AppendLine($"addon pos=({unit->X},{unit->Y}) scale={unit->GetScale():0.###} " +
-                       $"rootScreen=({unit->RootNode->ScreenX},{unit->RootNode->ScreenY}) " +
-                       $"rootSize={unit->RootNode->GetWidth()}x{unit->RootNode->GetHeight()} " +
-                       $"values={unit->AtkValuesCount}");
-        log.AppendLine($"imgui globalScale={ImGui.GetIO().DisplayFramebufferScale.X:0.##} " +
-                       $"displaySize={ImGui.GetIO().DisplaySize}");
 
-        DumpNodes(unit, log);
-        DumpComponents(unit, log);
-        DumpEntries(name, unit, log);
-        DumpValues(unit, log);
+        var root = unit->RootNode;
+        log.AppendLine($"addon='{name}' ptr=0x{(nint)unit:X} visible={unit->IsVisible} ready={unit->IsReady}");
+        log.AppendLine($"addon pos=({unit->X},{unit->Y}) scale={unit->Scale:0.###} " +
+                       $"rootScreen={(root == null ? "null" : $"({root->ScreenX},{root->ScreenY})")} " +
+                       $"rootSize={(root == null ? "null" : $"{root->GetWidth()}x{root->GetHeight()}")} " +
+                       $"values={unit->AtkValuesCount}");
+        log.AppendLine($"imgui displaySize={ImGui.GetIO().DisplaySize}");
+
+        // 每个段单独包一层，某一段踩到脏数据不至于把整份 dump 丢掉。
+        Safe(log, "nodes", () => DumpNodes(unit, log));
+        Safe(log, "components", () => DumpComponents(unit, log));
+        Safe(log, "entries", () => DumpEntries(name, unit, log));
+        Safe(log, "values", () => DumpValues(unit, log));
         return log.ToString();
+    }
+
+    private static void Safe(StringBuilder log, string section, Action body)
+    {
+        try
+        {
+            body();
+        }
+        catch (Exception ex)
+        {
+            log.AppendLine($"-- {section}: 读取失败（{ex.GetType().Name}: {ex.Message}）--");
+        }
     }
 
     private static void DumpNodes(AtkUnitBase* unit, StringBuilder log)
