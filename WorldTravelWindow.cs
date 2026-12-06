@@ -77,6 +77,12 @@ internal sealed unsafe class WorldTravelWindow
     /// <summary>标题条与服务器行共用的文字左边距：箭头宽度 + 内缩，保证两处文字左缘对齐。</summary>
     private static float TextInset(float unit) => 18 * unit + 8 * unit;
 
+    /// <summary>
+    /// 服务器行文字在 <see cref="TextInset"/> 之上再右移半个汉字宽（按当前字体实测，
+    /// 已含缩放，所以不再乘 unit）。只作用于服务器名与它左侧的图标槽位，标题条不动。
+    /// </summary>
+    private static float RowTextShift() => ImGui.CalcTextSize("国").X * 0.5f;
+
     private readonly Configuration config;
     private readonly IFontHandle gameFont;
 
@@ -571,8 +577,8 @@ internal sealed unsafe class WorldTravelWindow
 
         var name = WorldData.GetName(worldId);
         var textSize = ImGui.CalcTextSize(name);
-        // 与标题条文字同一个左边距，形成一条整齐的文字列。
-        draw.AddText(new Vector2(min.X + TextInset(unit), min.Y + (rowH - textSize.Y) * 0.5f),
+        // 与标题条同一个左边距，再右移半个汉字（<see cref="RowTextShift"/>），形成一条略内收的文字列。
+        draw.AddText(new Vector2(min.X + TextInset(unit) + RowTextShift(), min.Y + (rowH - textSize.Y) * 0.5f),
             ImGui.ColorConvertFloat4ToU32(isCurrent ? RowTextDim : RowText), name);
 
         // 图标画在文字列左侧的槽位里，不占用文字列宽度，所以文字对齐不受影响。
@@ -659,7 +665,7 @@ internal sealed unsafe class WorldTravelWindow
     /// <summary>当前所在服：定位针图标（实心水滴 + 中心镂空，形状按原生图标抓取）。</summary>
     private static void DrawPinIcon(ImDrawListPtr draw, Vector2 rowMin, float rowH, float unit)
     {
-        var center = new Vector2(rowMin.X + TextInset(unit) - 9 * unit, rowMin.Y + rowH * 0.5f);
+        var center = new Vector2(rowMin.X + TextInset(unit) + RowTextShift() - 9 * unit, rowMin.Y + rowH * 0.5f);
         var color = ImGui.ColorConvertFloat4ToU32(IconColor);
         var r = 3.6f * unit;
 
@@ -678,7 +684,7 @@ internal sealed unsafe class WorldTravelWindow
     /// <summary>原始服务器：房子图标（屋顶三角 + 屋身 + 门），线稿风格。</summary>
     private static void DrawHomeIcon(ImDrawListPtr draw, Vector2 rowMin, float rowH, float unit)
     {
-        var center = new Vector2(rowMin.X + TextInset(unit) - 9 * unit, rowMin.Y + rowH * 0.5f);
+        var center = new Vector2(rowMin.X + TextInset(unit) + RowTextShift() - 9 * unit, rowMin.Y + rowH * 0.5f);
         var color = ImGui.ColorConvertFloat4ToU32(IconColor);
         var half = 5f * unit;
         var thickness = 1.4f * unit;
