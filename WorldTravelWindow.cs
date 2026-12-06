@@ -512,9 +512,12 @@ internal sealed unsafe class WorldTravelWindow
 
         ImGui.InvisibleButton($"##hdr{name}", new Vector2(width, height));
         var draw = ImGui.GetWindowDrawList();
-        draw.AddText(new Vector2(origin.X + TextInset(unit), origin.Y + 2 * unit),
+        draw.AddText(new Vector2(origin.X + TextInset(unit) - GroupHeaderShift(unit), origin.Y + 2 * unit),
             ImGui.ColorConvertFloat4ToU32(HeaderText), name);
     }
+
+    /// <summary>「全部大区」模式下分组标题相对文字列再左移约一个汉字的位置。</summary>
+    private static float GroupHeaderShift(float unit) => 14 * unit;
 
     private void DrawRow(uint worldId, uint currentWorld, float rowH, float unit)
     {
